@@ -39,7 +39,8 @@ uses the saved logins.
 
 ## 3. Check it against the system
 Open the business's system with the browser (snapshot first, then click): the Daily Dose Pilates staff panel or
-the Limitless Fitness system. On a sign-in screen use site_login (the saved login) and carry on; if it still
+the Limitless Fitness system (it can take up to 2 minutes to answer after a quiet spell: wait and try once
+more before calling it down). On a sign-in screen use site_login (the saved login) and carry on; if it still
 fails, tell the owner in one line and keep the case waiting. Look up the member and read:
 - **Payment**: the invoice or order (amount due, unique code, date), the member, the package. Compare with the
   transfer proof photo: amount to the rupiah, unique code digits, date and time, sender name, destination
