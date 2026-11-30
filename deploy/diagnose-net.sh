@@ -17,7 +17,7 @@ try:
 except Exception as e: print('cowagent CANNOT reach sandbox (BAD):', type(e).__name__)"
 echo "== business sites from the VPS (DNS, connect, first byte, status)"
 for url in https://limitlessfitness.id/login https://dailydosepilates.com/workspace; do
-  curl -s -o /dev/null --max-time 40 -w "host  $url -> %{http_code} ip=%{remote_ip} dns=%{time_namelookup}s connect=%{time_connect}s tls=%{time_appconnect}s first-byte=%{time_starttransfer}s total=%{time_total}s\n" "$url" || echo "host  $url -> failed ($?)"
+  curl -s -o /dev/null --max-time 130 -w "host  $url -> %{http_code} ip=%{remote_ip} dns=%{time_namelookup}s connect=%{time_connect}s tls=%{time_appconnect}s first-byte=%{time_starttransfer}s total=%{time_total}s\n" "$url" || echo "host  $url -> failed ($?)"
 done
 getent ahosts limitlessfitness.id | head -3
 dc cowagent python3 -c "
