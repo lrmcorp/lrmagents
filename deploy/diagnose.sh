@@ -6,6 +6,7 @@ cd ~/cowagent || exit 1
 dc() { sudo -n docker compose -f deploy/compose.yaml "$@" </dev/null; }
 echo "== revision"; cat .deploy-revision 2>/dev/null
 echo "== machine"; nproc; free -m; df -h / | tail -1; sudo -n docker stats --no-stream --format "{{.Name}} {{.MemUsage}}" 2>/dev/null
+echo "== recoveries (deploy/recover.sh)"; tail -40 recover.log 2>/dev/null || echo none
 echo "== containers"; dc ps --format 'table {{.Service}}\t{{.State}}\t{{.Status}}'
 echo "== gateway health"; dc exec -T whatsapp-gateway node -e "fetch('http://127.0.0.1:8080/whatsapp/health').then(r=>r.text()).then(console.log)" 2>&1
 echo "== voice"; dc exec -T cowagent python -c "import urllib.request;print(urllib.request.urlopen('http://voice:8095/health',timeout=10).read().decode())" 2>&1 | tail -1; dc logs --no-color --tail 30 voice 2>&1 | tail -8

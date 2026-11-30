@@ -70,6 +70,10 @@ jobs:
             curl -fsS --connect-timeout 5 --max-time 15 --retry 2 --retry-all-errors -o /dev/null "https://$host/" 2>/dev/null \
               || checks="${checks:+$checks$'\n'}public-url"
           fi
+          # A console that stopped answering inside a "running" container is recreated (deploy/recover.sh).
+          if printf '%s\n' "$checks" | grep -qx console; then
+            ssh -i "$HOME/.ssh/ln_vps" -o StrictHostKeyChecking=yes -o ConnectTimeout=15 "$VPS" 'bash ~/cowagent/deploy/recover.sh' 2>/dev/null || true
+          fi
           printf '%s\n' "$checks" | sed '/^$/d' | sort -u > problems.txt
           echo "Failed checks: $(paste -sd ' ' problems.txt)"
       # One open issue at a time: opened on the first failure, commented only when

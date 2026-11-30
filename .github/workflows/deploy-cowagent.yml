@@ -119,7 +119,7 @@ jobs:
         run: |
           printf '%s\n' "$GITHUB_SHA" > .deploy-revision
           $SSH "$VPS" 'mkdir -p ~/cowagent'
-          rsync -az --delete -e "$SSH" --exclude='.git/' --exclude='.env*' --exclude='deploy/compose.sandbox.yaml' ./ "$VPS":~/cowagent/
+          rsync -az --delete -e "$SSH" --exclude='.git/' --exclude='.env*' --exclude='deploy/compose.sandbox.yaml' --exclude='recover.log' ./ "$VPS":~/cowagent/
       # Secrets travel over stdin, never on a command line. Blank values are omitted so keys saved in the web console survive.
       - name: Write server environment
         env:
@@ -239,6 +239,7 @@ jobs:
             && bash deploy/wait-idle.sh \
             && bash deploy/sandbox-mounts.sh \
             && sudo -n docker compose -f deploy/compose.yaml -f deploy/compose.sandbox.yaml up -d --remove-orphans \
+            && bash deploy/recover.sh \
             && curl -fsS --retry 30 --retry-delay 2 --retry-all-errors --max-time 5 http://127.0.0.1:9899/ >/dev/null \
             && sudo -n docker compose -f deploy/compose.yaml exec -T whatsapp-gateway node -e \"(async()=>{for(let i=0;i<15;i++){try{console.log(await (await fetch('http://127.0.0.1:8080/whatsapp/health')).text());return}catch{await new Promise(r=>setTimeout(r,2000))}}process.exit(1)})()\""
       # 02:17 Jakarta time. Idempotent: the tagged line is replaced on every deploy.
