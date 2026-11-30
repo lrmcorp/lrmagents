@@ -250,6 +250,13 @@ jobs:
             && { crontab -l 2>/dev/null | grep -v "# lrmagent-backup"; echo "$line"; } | crontab - \
             && crontab -l | grep -c "# lrmagent-backup" \
             && { ls ~/backups/lrmagent/*.tar.gz >/dev/null 2>&1 || bash ~/cowagent/deploy/backup.sh || echo "::warning::first backup had failures; see ~/backups/lrmagent-backup.log"; }'
+      # The business systems the agents open: Limitless Fitness takes about 90 s to answer the first request
+      # after a quiet spell, then 0.2 s. One light request every 4 minutes keeps it awake for the agents.
+      - name: Keep the business systems awake
+        run: |
+          $SSH "$VPS" 'line="*/4 * * * * for u in https://limitlessfitness.id/login; do curl -s -o /dev/null --max-time 150 \"\$u\"; done # lrmagent-keepwarm" \
+            && { crontab -l 2>/dev/null | grep -v "# lrmagent-keepwarm"; echo "$line"; } | crontab - \
+            && crontab -l | grep -c "# lrmagent-keepwarm"'
       # Hourly two-way sync of the knowledge vault with a private repo (README "Second brain").
       # The repo is set either by the LRMAGENT_VAULT_REPO variable (which wins) or from the
       # console's Vault → Git panel, through vault-control.sh (every minute). The VPS makes
