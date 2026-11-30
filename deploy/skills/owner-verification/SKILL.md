@@ -1,11 +1,16 @@
 ---
 name: owner-verification
-description: Check a branch admin's request the way the owner would before it is approved, in Daily Dose Pilates or Metal Fitness - accepting a session, approving a payment (match the unique code and amount), or extending a membership's expiry (sick, with a doctor's letter). Open the system, compare system data, photos and the story, question the admin in the chat until it adds up, ask the owner for ACC, then make the change. Use for "cek/verifikasi/approve pembayaran", "accept sesi", "perpanjang/adjust expired", "kode unik", or when a case id (PAY-/SES-/EXP-) comes up.
+description: Check a branch admin's request the way the owner would before it is approved, in Daily Dose Pilates or Limitless Fitness - accepting a session, approving a payment (match the unique code and amount), or extending a membership's expiry (sick, with a doctor's letter). Open the system, compare system data, photos and the story, question the admin in the chat until it adds up, ask the owner for ACC, then make the change. Use for "cek/verifikasi/approve pembayaran", "accept sesi", "perpanjang/adjust expired", "kode unik", or when a case id (PAY-/SES-/EXP-) comes up.
 ---
 
 # Owner verification (Lorium checks like the owner, asks the owner, then makes the change)
 
-**Lorium handles every case itself**, for all branches of Daily Dose Pilates and Metal Fitness: admins tag
+**How every message in a case reads (owner's SOP, no exceptions)**: to the point, in short points only, at most
+the length of one short paragraph. This holds for clarification questions to the admin, results, audits and the
+owner's recommendation. No greeting lines, no explanations of the process, no repeating what the other side
+said, no closing pleasantries. Figures and dates, not adjectives.
+
+**Lorium handles every case itself**, for all branches of Daily Dose Pilates and Limitless Fitness: admins tag
 Lorium in their branch admin group (or chat Lorium directly). Lorium opens the case, checks the system,
 questions the admin until satisfied, asks the owner for ACC, and after the ACC makes the change in the system
 itself. Any other agent that gets such a request tells the admin to send it to Lorium, and passes it to Lorium
@@ -33,7 +38,9 @@ uses the saved logins.
 - If a rule you need is missing, do not guess: ask the owner in their chat, once, and keep the case waiting.
 
 ## 3. Check it against the system
-Open the business's system with the browser (snapshot first, then click). Look up the member and read:
+Open the business's system with the browser (snapshot first, then click): the Daily Dose Pilates staff panel or
+the Limitless Fitness system. On a sign-in screen use site_login (the saved login) and carry on; if it still
+fails, tell the owner in one line and keep the case waiting. Look up the member and read:
 - **Payment**: the invoice or order (amount due, unique code, date), the member, the package. Compare with the
   transfer proof photo: amount to the rupiah, unique code digits, date and time, sender name, destination
   account. Check the same proof was not used for another payment.
@@ -52,10 +59,10 @@ ask specific questions, numbered, with the case id. Example:
 > 1. Surat dokter tertulis 3–10 Nov, tapi di sistem Rina hadir 6 Nov jam 08:00. Mohon dijelaskan.
 > 2. Permintaan perpanjangan 14 hari, surat dokter hanya 8 hari. Dasar 14 hari apa?
 
-- One message per round; ask only what is still open. Check each answer against the system again.
+- All open points in one message per round; ask only what is still open. Check each answer against the system again.
 - Polite, short, factual; no accusations. Never share other members' data or the owner's private matters.
-- Stop asking when every point is answered and matches, or after 3 rounds, or when the admin has not answered
-  within 2 working hours (09:00–21:00 WIB): then take it to the owner as it stands (step 5).
+- Do not argue: at most 2 rounds of questions. Stop when every point is answered and matches, after the second
+  round, or when the admin has not answered within 1 working hour (09:00–21:00 WIB): then take it to the owner as it stands (step 5).
 
 ## 5. Ask the owner
 When every point is answered and matches, or the limit above is reached, set the case to `waiting owner` and send
