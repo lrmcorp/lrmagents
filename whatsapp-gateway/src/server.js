@@ -185,6 +185,15 @@ async function route(req, res) {
     if (!internalCaller(req)) return send(res, 403, { error: 'internal endpoint' });
     return send(res, 200, { accounts: accounts.internalStatus(), designated: designated.contacts, groups: designated.groups });
   }
+  // An agent's WhatsApp setup (mode, allowed numbers, groups and their members), for diagnose.
+  if (url.pathname === '/whatsapp/internal/setup') {
+    if (!internalCaller(req)) return send(res, 403, { error: 'internal endpoint' });
+    try {
+      return send(res, 200, await accounts.setupReport(String(url.searchParams.get('agent') || '')));
+    } catch (error) {
+      return send(res, error.status || 500, { error: error.message });
+    }
+  }
   // A branch number's monitor report, for its agent's chat_monitor tool.
   if (url.pathname === '/whatsapp/internal/monitor') {
     if (!internalCaller(req)) return send(res, 403, { error: 'internal endpoint' });

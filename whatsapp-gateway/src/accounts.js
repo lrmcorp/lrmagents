@@ -868,6 +868,31 @@ export class Accounts {
     return null;
   }
 
+  // For diagnose: whether an agent can work in its groups. Its mode, who may reach it, the groups its number
+  // is in and, for each, whether the owner ticked it for the agent and which members it would answer.
+  async setupReport(agentId) {
+    const account = this.get(agentId);
+    if (!account) throw Object.assign(new Error('no WhatsApp number is linked for this agent'), { status: 404 });
+    const s = account.settings;
+    const out = { agent: agentId, status: account.status, groupPolicy: s.groupPolicy, dmPolicy: s.dmPolicy,
+      allowFrom: s.allowFrom, ownerNumbers: s.ownerNumbers ?? [], groups: [] };
+    if (account.status !== 'connected' || !account.sock?.groupFetchAllParticipating) return out;
+    const allowed = new Set([...s.allowFrom, ...(s.ownerNumbers ?? [])]);
+    const groups = await account.sock.groupFetchAllParticipating();
+    for (const g of Object.values(groups || {})) {
+      const members = [];
+      for (const p of g.participants || []) {
+        const id = String(p.id || '');
+        const number = phoneOf(id) || digits(p.phoneNumber || p.jid || '') || (id.endsWith('@lid') ? account.lidPhone.get(id) : '') || '';
+        members.push({ number, name: p.notify || p.name || '', admin: p.admin || '', allowed: Boolean(number) && allowed.has(number) });
+      }
+      out.groups.push({ jid: g.id, name: g.subject || g.id, ticked: Boolean(directory?.group(g.id)),
+        tickedForAgent: Boolean(directory?.groupAllows(g.id, agentId)), members });
+    }
+    out.groups.sort((a, b) => a.name.localeCompare(b.name));
+    return out;
+  }
+
   // The monitor report of a branch number (src/monitor.js).
   async monitorReport(agentId, from, to) {
     const account = this.get(agentId);
