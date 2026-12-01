@@ -25,3 +25,8 @@ for a in status["accounts"]:
         print(f"  - {g['name']} | ticked={g['ticked']} for-agent={g['tickedForAgent']} | members={len(m)} answered={sum(x['allowed'] for x in m)}"
               + (" | not answered: " + ", ".join(f"{x['name'] or '?'} …{x['number'][-4:]}" for x in no[:25]) if no else ""))
 PY
+echo "== WhatsApp Web version (what the gateway uses, and what web.whatsapp.com says now)"
+sudo -n docker compose -f deploy/compose.yaml logs --no-color --tail 3000 whatsapp-gateway 2>&1 | grep -i 'web version' | tail -3 | cut -c1-200
+curl -s --max-time 20 -A 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/131 Safari/537.36' https://web.whatsapp.com/sw.js | grep -oE 'client_revision[^0-9]{0,6}[0-9]+' | head -2
+curl -s --max-time 20 https://raw.githubusercontent.com/WhiskeySockets/Baileys/master/src/Defaults/baileys-version.json | head -c 200; echo
+sudo -n docker compose -f deploy/compose.yaml logs --no-color --tail 400 whatsapp-gateway 2>&1 | grep -E '"reason"' | sed -E 's/.*"agent":"([^"]+)".*"reason":"([^"]+)".*/\1 \2/' | sort | uniq -c | head -15
