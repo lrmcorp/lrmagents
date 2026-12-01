@@ -55,16 +55,26 @@ const DELIVERY_DEDUPE_MS = 60 * 60 * 1000;
 // Short enough that membership changes show up soon, long enough to absorb retries and the form.
 const GROUP_META_TTL_MS = 60 * 1000;
 
+// WhatsApp refuses an outdated web client ("Connection Failure", 405). The current version is read from
+// WhatsApp Web itself (sw.js carries client_revision); Baileys' own list lags behind it. WA_VERSION
+// (e.g. 2.3000.1029800000) pins one by hand.
 let waVersion;
+async function webVersion() {
+  const pinned = String(process.env.WA_VERSION || '').match(/^(\d+)\.(\d+)\.(\d+)$/);
+  if (pinned) return pinned.slice(1).map(Number);
+  const res = await fetch('https://web.whatsapp.com/sw.js', { headers: { 'User-Agent': 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/131 Safari/537.36' }, signal: AbortSignal.timeout(15_000) });
+  const rev = (await res.text()).match(/client_revision\\?"\s*:\s*(\d+)/);
+  if (!rev) throw new Error('no client_revision in sw.js');
+  return [2, 3000, Number(rev[1])];
+}
 async function version() {
   if (!waVersion) {
-    try {
-      waVersion = (await fetchLatestBaileysVersion()).version;
-    } catch {
-      waVersion = undefined; // Baileys falls back to its bundled version.
+    for (const source of [webVersion, async () => (await fetchLatestBaileysVersion()).version]) {
+      try { waVersion = await source(); break; } catch { /* next source */ }
     }
+    log.info({ version: waVersion?.join('.') || 'bundled' }, 'whatsapp web version');
   }
-  return waVersion;
+  return waVersion; // undefined: Baileys falls back to its bundled version
 }
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -279,7 +289,8 @@ class Account {
       }
       // A QR that rotated out unscanned closes the socket too; the timer above owns that case.
       if (this.status === 'unlinked') return;
-      this.scheduleRetry(lastDisconnect?.error?.message || String(code || 'connection closed'));
+      if (code === 405) waVersion = undefined; // refused client version: look it up again before the retry
+      this.scheduleRetry(`${lastDisconnect?.error?.message || 'connection closed'}${code ? ` (${code})` : ''}`);
     }
   }
 
