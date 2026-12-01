@@ -30,3 +30,7 @@ sudo -n docker compose -f deploy/compose.yaml logs --no-color --tail 3000 whatsa
 curl -s --max-time 20 -A 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/131 Safari/537.36' https://web.whatsapp.com/sw.js | grep -oE 'client_revision[^0-9]{0,6}[0-9]+' | head -2
 curl -s --max-time 20 https://raw.githubusercontent.com/WhiskeySockets/Baileys/master/src/Defaults/baileys-version.json | head -c 200; echo
 sudo -n docker compose -f deploy/compose.yaml logs --no-color --tail 400 whatsapp-gateway 2>&1 | grep -E '"reason"' | sed -E 's/.*"agent":"([^"]+)".*"reason":"([^"]+)".*/\1 \2/' | sort | uniq -c | head -15
+echo "== other version sources"
+curl -s --max-time 20 -A 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/131 Safari/537.36' 'https://web.whatsapp.com/check-update?version=2.3000.1043857760&platform=web' | head -c 300; echo
+curl -s --max-time 20 https://raw.githubusercontent.com/wppconnect-team/wa-version/main/versions.json | python3 -c "import sys,json; d=json.load(sys.stdin); v=d.get('currentVersion') or d; print('wppconnect current:', v if isinstance(v,str) else str(v)[:200])" 2>&1 | head -2
+curl -s --max-time 20 -o /tmp/wa.html -w 'web.whatsapp.com %{http_code} %{size_download}B\n' -A 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/131 Safari/537.36' https://web.whatsapp.com/; grep -oE 'client_revision[^0-9]{0,6}[0-9]+|"version":"2\.3000\.[0-9]+"' /tmp/wa.html | head -3
