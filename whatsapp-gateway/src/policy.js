@@ -225,7 +225,8 @@ export function deliveryKey(agentId, chat, text, mentions = []) {
 //   { action: 'answer', text }
 //   { action: 'pairing', phone }   -> send or reuse a pairing code
 //   { action: 'unsupported' }      -> media without a caption
-export function decide({ key, message, settings, myJids, selfChat }) {
+// groupTrusted: the owner ticked this group for this agent on the WhatsApp page, so any member may address it.
+export function decide({ key, message, settings, myJids, selfChat, groupTrusted = false }) {
   const remote = String(key?.remoteJid ?? '');
   if (!remote || remote === 'status@broadcast' || remote.endsWith('@newsletter') || remote.endsWith('@broadcast')) {
     return { action: 'ignore', reason: 'broadcast' };
@@ -243,7 +244,7 @@ export function decide({ key, message, settings, myJids, selfChat }) {
   if (isGroup) {
     if (settings.groupPolicy !== 'mention') return { action: 'ignore', reason: 'groups-off' };
     if (!addressesMe(message, myJids)) return { action: 'ignore', reason: 'not-addressed' };
-    if (!allowed && settings.dmPolicy !== 'open') return { action: 'ignore', reason: 'group-sender-not-allowed' };
+    if (!allowed && !groupTrusted && settings.dmPolicy !== 'open') return { action: 'ignore', reason: 'group-sender-not-allowed' };
     return answer(removeMentions(text, myJids), message);
   }
 

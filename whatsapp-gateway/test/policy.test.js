@@ -46,6 +46,11 @@ test('groups need the mention policy, an @mention and an allowed sender', () => 
   assert.equal(decide({ ...group('hello', false), settings: s, myJids: ME }).action, 'ignore');
   assert.deepEqual(decide({ ...group('@6280000000001 hello', true), settings: s, myJids: ME }), { action: 'answer', text: 'hello', media: '' });
   assert.equal(decide({ ...group('@6280000000001 hi', true, '6283333333333@s.whatsapp.net'), settings: s, myJids: ME }).action, 'ignore');
+  // A group the owner ticked for this agent: any member may tag it (LID senders included), still only by @mention.
+  const lid = '99999@lid';
+  assert.equal(decide({ ...group('@6280000000001 hi', true, lid), settings: s, myJids: ME, groupTrusted: true }).action, 'answer');
+  assert.equal(decide({ ...group('hi', false, lid), settings: s, myJids: ME, groupTrusted: true }).action, 'ignore');
+  assert.equal(decide({ ...group('@6280000000001 hi', true, lid), settings: settings({}), myJids: ME, groupTrusted: true }).action, 'ignore');
 });
 
 test('photos and voice notes are answered; other captionless media is unsupported', () => {

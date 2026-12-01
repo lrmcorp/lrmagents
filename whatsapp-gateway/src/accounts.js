@@ -417,7 +417,8 @@ class Account {
     // A designated contact set to "Agent may reply" talks with the agent like an approved contact.
     const settings = fromPhone && directory?.mayReply(fromPhone, this.agentId) && !this.settings.allowFrom.includes(fromPhone)
       ? { ...this.settings, allowFrom: [...this.settings.allowFrom, fromPhone] } : this.settings;
-    const verdict = decide({ key: msg.key, message: msg.message, settings, myJids, selfChat });
+    const groupTrusted = chat.endsWith('@g.us') && Boolean(directory?.groupAllows(chat, this.agentId));
+    const verdict = decide({ key: msg.key, message: msg.message, settings, myJids, selfChat, groupTrusted });
 
     if (verdict.action === 'ignore') {
       // Remember group talk the agent wasn't asked about, for context when it is.
