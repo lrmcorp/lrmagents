@@ -55,9 +55,9 @@ const DELIVERY_DEDUPE_MS = 60 * 60 * 1000;
 // Short enough that membership changes show up soon, long enough to absorb retries and the form.
 const GROUP_META_TTL_MS = 60 * 1000;
 
-// WhatsApp refuses an outdated web client ("Connection Failure", 405). The current version is read from
-// WhatsApp Web itself (sw.js carries client_revision); Baileys' own list lags behind it. WA_VERSION
-// (e.g. 2.3000.1029800000) pins one by hand.
+// WhatsApp refuses an outdated web client ("Connection Failure", 405); Baileys' own list lags behind.
+// Sources in order: WA_VERSION (e.g. 2.3000.1056554060, pinned by hand), WhatsApp Web's sw.js,
+// WPPConnect's tracked version, then Baileys' list.
 let waVersion;
 async function webVersion() {
   const pinned = String(process.env.WA_VERSION || '').match(/^(\d+)\.(\d+)\.(\d+)$/);
@@ -67,9 +67,16 @@ async function webVersion() {
   if (!rev) throw new Error('no client_revision in sw.js');
   return [2, 3000, Number(rev[1])];
 }
+// WPPConnect tracks the version WhatsApp Web currently serves ("2.3000.1056554060-alpha").
+async function trackedVersion() {
+  const res = await fetch('https://raw.githubusercontent.com/wppconnect-team/wa-version/main/versions.json', { signal: AbortSignal.timeout(15_000) });
+  const m = String((await res.json())?.currentVersion || '').match(/^(\d+)\.(\d+)\.(\d+)/);
+  if (!m) throw new Error('no currentVersion');
+  return m.slice(1).map(Number);
+}
 async function version() {
   if (!waVersion) {
-    for (const source of [webVersion, async () => (await fetchLatestBaileysVersion()).version]) {
+    for (const source of [webVersion, trackedVersion, async () => (await fetchLatestBaileysVersion()).version]) {
       try { waVersion = await source(); break; } catch { /* next source */ }
     }
     log.info({ version: waVersion?.join('.') || 'bundled' }, 'whatsapp web version');
