@@ -72,25 +72,47 @@ async function fromOwnersBrowser(req) {
 
 // Lorium's WhatsApp down for a day: tell the owner on any other linked number (the private
 // vault and its warnings can't go out until it is relinked).
-// Kept on disk: redeploys restart the gateway often and must not restart the 24 hours.
-const DOWN_FILE = path.join(process.env.DATA_DIR || '/data', '.lorium-down.json');
-let loriumDown = { since: 0, told: false };
-try { loriumDown = JSON.parse(await fs.readFile(DOWN_FILE, 'utf8')); } catch { /* none */ }
-const saveDown = () => fs.writeFile(DOWN_FILE, JSON.stringify(loriumDown)).catch(() => {});
-setInterval(async () => {
-  const status = (await accounts.view(SAFE_AGENT).catch(() => ({}))).status;
-  if (status === 'connected' || status === 'unlinked') {
-    if (loriumDown.since) { loriumDown = { since: 0, told: false }; saveDown(); }
-    return;
+// Any number that was linked and stops answering (logged out on the phone, unlinked, stuck reconnecting)
+// is reported to the owner through another number after LINK_DOWN_ALERT_MS (10 minutes), and again when
+// it is back. Kept on disk: redeploys restart the gateway often, and a number logged out while the
+// gateway was down must still be noticed.
+const DOWN_FILE = path.join(process.env.DATA_DIR || '/data', '.links-down.json');
+const DOWN_AFTER = Number(process.env.LINK_DOWN_ALERT_MS || 10 * 60 * 1000);
+let links = {};
+try { links = JSON.parse(await fs.readFile(DOWN_FILE, 'utf8')); } catch { /* none yet */ }
+const saveLinks = () => fs.writeFile(DOWN_FILE, JSON.stringify(links)).catch(() => {});
+const nameOf = async (id) => (await listAgents('').catch(() => [])).find((a) => a.id === id)?.name || (id === LORIUM ? 'Lorium' : id);
+async function watchLinks() {
+  let changed = false;
+  for (const a of accounts.internalStatus()) {
+    const was = links[a.agent];
+    if (a.status === 'connected') {
+      if (!was || was.since) {
+        if (was?.told) {
+          await accounts.notifyOwner(a.agent, `✅ *${await nameOf(a.agent)}* is connected to WhatsApp again.`).catch(() => {});
+        }
+        links[a.agent] = { since: 0, told: false };
+        changed = true;
+      }
+      continue;
+    }
+    if (!was) continue; // never linked: nothing to report
+    if (!was.since) { was.since = Date.now(); changed = true; }
+    if (!was.told && Date.now() - was.since >= DOWN_AFTER) {
+      const name = await nameOf(a.agent);
+      const why = { logged_out: 'logged out on the phone', unlinked: 'not linked', error: 'not connecting' }[a.status] || a.status;
+      try {
+        await accounts.notifyOwner('', `⚠️ *${name}'s WhatsApp is disconnected* (${why}) since ${new Date(was.since).toLocaleString('id-ID', { timeZone: 'Asia/Jakarta' })} WIB.\n- Its reports and replies can't be sent.\n- Link it again on the console's WhatsApp page.`);
+        was.told = true;
+        changed = true;
+      } catch {
+        console.warn(`${a.agent} is disconnected and no other number could tell the owner`);
+      }
+    }
   }
-  if (!loriumDown.since) { loriumDown.since = Date.now(); saveDown(); }
-  if (!loriumDown.told && Date.now() - loriumDown.since >= Number(process.env.LORIUM_DOWN_ALERT_MS || 86_400_000)) {
-    loriumDown.told = true;
-    saveDown();
-    await accounts.notifyOwner(SAFE_AGENT, "⚠️ *Lorium's WhatsApp is disconnected*\n- For more than 24 hours.\n- Your private vault and its warnings can't be sent until it is linked again.\n- Relink it on the console's WhatsApp page.")
-      .catch(() => console.warn("Lorium is disconnected and no other number could tell the owner"));
-  }
-}, 15 * 60 * 1000).unref();
+  if (changed) await saveLinks();
+}
+setInterval(() => watchLinks().catch(() => {}), 60 * 1000).unref();
 
 const siteOf = (req) => `${String(req.headers['x-forwarded-proto'] || 'https').split(',')[0]}://${req.headers['x-forwarded-host'] || req.headers.host}`;
 const INTERNAL_TOKEN = process.env.COWAGENT_API_TOKEN || '';
