@@ -31,7 +31,11 @@ API_BASE = os.environ.get("LRMAGENT_DD_API_BASE", "").strip().rstrip("/")
 # The Daily Dose API serves the agent endpoints under /api/v1 (LRMAGENT_DD_API_BASE is the site, e.g. https://dailydosepilates.com).
 API_PATH = os.environ.get("LRMAGENT_DD_API_PATH", "/api/v1/agent/approvals").rstrip("/")
 API_TOKEN = os.environ.get("LRMAGENT_DD_API_TOKEN", "").strip()
-BRANCHES = [b.strip() for b in os.environ.get("LRMAGENT_APPROVAL_BRANCHES", "Daily Dose SBY,Daily Dose GG").split(",") if b.strip()]
+# More systems with the same API: Limitless Fitness. Their request ids carry a prefix ("lf:123") so
+# cases from two systems never collide; Daily Dose ids stay as they are.
+SYSTEMS = {"dd": (API_BASE, API_TOKEN, "Daily Dose"),
+           "lf": (os.environ.get("LRMAGENT_LF_API_BASE", "").strip().rstrip("/"), os.environ.get("LRMAGENT_LF_API_TOKEN", "").strip(), "Limitless")}
+BRANCHES = [b.strip() for b in os.environ.get("LRMAGENT_APPROVAL_BRANCHES", "Daily Dose SBY,Daily Dose GG,Limitless").split(",") if b.strip()]
 WAVES = sorted(int(h) for h in os.environ.get("LRMAGENT_APPROVAL_WAVES", "9,11,13,15,17,19,21").split(",") if h.strip().isdigit())
 AGENT = os.environ.get("LRMAGENT_APPROVAL_AGENT", os.environ.get("LORIUM_AGENT", "default")).strip() or "default"
 OWNER_NAME = os.environ.get("LRMAGENT_OWNER_NAME", "Reyner").strip() or "Reyner"
@@ -71,7 +75,7 @@ class ApiError(Exception):
 
 
 def enabled():
-    return bool(API_BASE and API_TOKEN)
+    return any(base and token for base, token, _ in SYSTEMS.values())
 
 
 # Time and names
@@ -626,20 +630,42 @@ def _http(method, url, body=None, headers=None, timeout=30):
         raise ApiError(f"tidak bisa dihubungi ({type(e).__name__})")
 
 
-def _api(method, path, body=None):
-    return _http(method, API_BASE + path, body, {"Authorization": f"Bearer {API_TOKEN}"})
+def _split(request_id):
+    """("lf", "123") for "lf:123"; ("dd", "123") for a plain Daily Dose id."""
+    key, _, raw = str(request_id).partition(":")
+    return (key, raw) if raw and key in SYSTEMS and key != "dd" else ("dd", str(request_id))
+
+
+def _api(method, path, body=None, system="dd"):
+    base, token, name = SYSTEMS[system]
+    if not (base and token):
+        raise ApiError(f"sistem {name} belum disambungkan")
+    return _http(method, base + path, body, {"Authorization": f"Bearer {token}"})
 
 
 def api_pending():
-    return (_api("GET", API_PATH + "?status=pending") or {}).get("items") or []
+    items = []
+    for key, (base, token, _) in SYSTEMS.items():
+        if not (base and token):
+            continue
+        for req in (_api("GET", API_PATH + "?status=pending", system=key) or {}).get("items") or []:
+            if key != "dd" and req.get("id") is not None:
+                req = {**req, "id": f"{key}:{req['id']}"}
+            items.append(req)
+    return items
 
 
 def api_get(request_id):
-    return _api("GET", f"{API_PATH}/{urllib.parse.quote(str(request_id))}")
+    key, raw = _split(request_id)
+    req = _api("GET", f"{API_PATH}/{urllib.parse.quote(raw)}", system=key)
+    if key != "dd" and isinstance(req, dict) and req.get("id") is not None:
+        req = {**req, "id": f"{key}:{req['id']}"}
+    return req
 
 
 def api_decide(request_id, action, body):
-    return _api("POST", f"{API_PATH}/{urllib.parse.quote(str(request_id))}/{action}", body)
+    key, raw = _split(request_id)
+    return _api("POST", f"{API_PATH}/{urllib.parse.quote(raw)}/{action}", body, system=key)
 
 
 def _gateway(path, body):
@@ -1178,4 +1204,4 @@ def start():
         return
     _started = True
     threading.Thread(target=_loop, name="lrm-approvals", daemon=True).start()
-    logger.info(f"[Approvals] {'on' if enabled() else 'off (no LRMAGENT_DD_API_BASE/TOKEN)'} for: {', '.join(BRANCHES)}")
+    logger.info(f"[Approvals] {'on' if enabled() else 'off (no LRMAGENT_DD_API_* / LRMAGENT_LF_API_*)'} for: {', '.join(BRANCHES)}")
