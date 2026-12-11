@@ -28,6 +28,8 @@ from pathlib import Path
 from common.log import logger
 
 API_BASE = os.environ.get("LRMAGENT_DD_API_BASE", "").strip().rstrip("/")
+# The Daily Dose API serves the agent endpoints under /api/v1 (LRMAGENT_DD_API_BASE is the site, e.g. https://dailydosepilates.com).
+API_PATH = os.environ.get("LRMAGENT_DD_API_PATH", "/api/v1/agent/approvals").rstrip("/")
 API_TOKEN = os.environ.get("LRMAGENT_DD_API_TOKEN", "").strip()
 BRANCHES = [b.strip() for b in os.environ.get("LRMAGENT_APPROVAL_BRANCHES", "Daily Dose SBY,Daily Dose GG").split(",") if b.strip()]
 WAVES = sorted(int(h) for h in os.environ.get("LRMAGENT_APPROVAL_WAVES", "9,11,13,15,17,19,21").split(",") if h.strip().isdigit())
@@ -598,7 +600,9 @@ def _http(method, url, body=None, headers=None, timeout=30):
             detail = json.loads(e.read() or b"{}")
         except ValueError:
             detail = {}
-        message = detail.get("error") or detail.get("message") if isinstance(detail, dict) else None
+        err = detail.get("error") if isinstance(detail, dict) else None
+        # Daily Dose answers {error: {code, message, details}}; its message is generic, the code is not.
+        message = (err.get("code") or err.get("message")) if isinstance(err, dict) else (err or (detail.get("message") if isinstance(detail, dict) else None))
         raise ApiError(str(message or f"HTTP {e.code}")[:200], e.code)
     except (urllib.error.URLError, TimeoutError, OSError) as e:
         raise ApiError(f"tidak bisa dihubungi ({type(e).__name__})")
@@ -609,15 +613,15 @@ def _api(method, path, body=None):
 
 
 def api_pending():
-    return (_api("GET", "/api/agent/approvals?status=pending") or {}).get("items") or []
+    return (_api("GET", API_PATH + "?status=pending") or {}).get("items") or []
 
 
 def api_get(request_id):
-    return _api("GET", f"/api/agent/approvals/{urllib.parse.quote(str(request_id))}")
+    return _api("GET", f"{API_PATH}/{urllib.parse.quote(str(request_id))}")
 
 
 def api_decide(request_id, action, body):
-    return _api("POST", f"/api/agent/approvals/{urllib.parse.quote(str(request_id))}/{action}", body)
+    return _api("POST", f"{API_PATH}/{urllib.parse.quote(str(request_id))}/{action}", body)
 
 
 def _gateway(path, body):
@@ -874,13 +878,33 @@ def _changed(state, case, req, now):
     return f"{case['code']} tidak di-approve: datanya berubah di sistem sejak dikirim. Saya cek ulang dan kirim lagi."
 
 
+def reject_code(req, reason):
+    """Daily Dose needs a reasonCode for session adjustments (no "other" there); reschedules default to OTHER."""
+    kind = str(req.get("type") or "")
+    low = str(reason or "").lower()
+    if kind == "session_adjustment":
+        if re.search(r"bukti|foto|screenshot|evidence", low):
+            return {"reasonCode": "INVALID_EVIDENCE"}
+        if re.search(r"dobel|double|duplikat|sudah pernah|sama dengan", low):
+            return {"reasonCode": "DUPLICATE_REQUEST"}
+        return {"reasonCode": "OUT_OF_SCOPE"}
+    if kind == "reschedule":
+        if re.search(r"penuh|full|tidak tersedia|tidak ada slot", low):
+            return {"reasonCode": "TARGET_UNAVAILABLE"}
+        if re.search(r"aturan|kebijakan|policy|batas", low):
+            return {"reasonCode": "OUTSIDE_POLICY"}
+        return {"reasonCode": "OTHER"}
+    return {}
+
+
 def _reject(state, case, reason, now, groups=None):
     code = case["code"]
     if case["status"] in FINAL:
         return f"{code} sudah selesai ({case['status']})."
     try:
         req = api_get(case["id"])
-        api_decide(case["id"], "reject", {"reason": reason, "approvedBy": OWNER_NAME, "code": code, "expectedVersion": req.get("version")})
+        api_decide(case["id"], "reject", {"reason": reason, "approvedBy": OWNER_NAME, "code": code, "expectedVersion": req.get("version"),
+                                          **reject_code(req, reason)})
     except ApiError as e:
         _log(case, now, f"Tolak gagal: {e}")
         return f"{code} belum ditolak di sistem: {e}."
