@@ -5,7 +5,7 @@ cd ~/cowagent || exit 1
 sudo -n docker compose -f deploy/compose.yaml exec -T cowagent python - <<'PY' 2>&1 | grep -v '^\['
 import json, os, urllib.request
 url, secret = os.environ.get("LRMAGENT_DRIVE_WEBAPP_URL", ""), os.environ.get("LRMAGENT_DRIVE_SECRET", "")
-print("web app url:", "set" if url else "MISSING", "| secret:", "set" if secret else "MISSING", "| groups:", os.environ.get("LRMAGENT_DRIVE_GROUPS", "(default)"))
+print("web app url:", ("ends with /" + url.rstrip("/").rsplit("/", 1)[-1] + (", script.google.com/macros/s/" if "script.google.com/macros/s/" in url else ", NOT a script.google.com/macros/s/ address") + f", {len(url)} chars") if url else "MISSING", "| secret:", "set" if secret else "MISSING", "| groups:", os.environ.get("LRMAGENT_DRIVE_GROUPS", "(default)"))
 if url and secret:
     try:
         req = urllib.request.Request(url, data=json.dumps({"secret": secret, "action": "check"}).encode(), method="POST", headers={"Content-Type": "application/json"})
