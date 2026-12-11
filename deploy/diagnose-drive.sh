@@ -6,6 +6,22 @@ sudo -n docker compose -f deploy/compose.yaml exec -T cowagent python - <<'PY' 2
 import json, os, urllib.request, urllib.error
 url, secret = os.environ.get("LRMAGENT_DRIVE_WEBAPP_URL", ""), os.environ.get("LRMAGENT_DRIVE_SECRET", "")
 print("web app url:", ("ends with /" + url.rstrip("/").rsplit("/", 1)[-1] + (", script.google.com/macros/s/" if "script.google.com/macros/s/" in url else ", NOT a script.google.com/macros/s/ address") + f", {len(url)} chars, id ends …{url.rstrip('/').rsplit('/', 2)[-2][-6:]}") if url else "MISSING", "| secret:", "set" if secret else "MISSING", "| groups:", os.environ.get("LRMAGENT_DRIVE_GROUPS", "(default)"))
+try:
+    import sys; sys.path.insert(0, "/app")
+    from config import load_config; load_config()
+    from agent import lrm_google as g
+    v = g.public_view().get("drive") or {}
+    print("drive sign-in:", "connected as " + (v.get("email") or "?") if v.get("connected") else "not connected")
+    if v.get("connected"):
+        folder = os.environ.get("LRMAGENT_DRIVE_FOLDER", "18ZtqKQ3WzE_OXoZsr3ZXnAfvulbb3zzC")
+        req = urllib.request.Request(f"https://www.googleapis.com/drive/v3/files/{folder}?fields=name,owners(emailAddress),capabilities(canAddChildren)&supportsAllDrives=true",
+                                     headers={"Authorization": "Bearer " + g._access_token("drive")})
+        try:
+            print("folder:", json.loads(urllib.request.urlopen(req, timeout=30).read()))
+        except urllib.error.HTTPError as e:
+            print("folder check failed:", e.code, e.read()[:200])
+except Exception as e:
+    print("drive sign-in check failed:", type(e).__name__, str(e)[:200])
 if url and secret:
     try:
         req = urllib.request.Request(url, data=json.dumps({"secret": secret, "action": "check"}).encode(), method="POST", headers={"Content-Type": "application/json"})
