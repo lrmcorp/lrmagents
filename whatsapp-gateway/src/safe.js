@@ -10,10 +10,17 @@
 //   console. After 5 and 6 days of silence Lorium warns them; after 7 days (and at least
 //   12 hours after the last warning) Lorium sends the locked vault to the person they
 //   chose. That person opens it with the passphrase the owner gave them in advance.
+// - Files: each one is locked in the browser with a random file key before upload (fresh
+//   IV per file and per name). The file key is itself locked with the passphrase key, so a
+//   new passphrase only re-locks that key. The server keeps one file per opaque id under
+//   files/, and knows only its locked size and dates: names, types and real sizes are in
+//   the locked `meta` of each file.
 
 import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import { Transform } from 'node:stream';
+import { pipeline } from 'node:stream/promises';
 
 export const DAY_MS = Number(process.env.SAFE_DAY_MS || 86_400_000);
 export const WARN_DAYS = [5, 6];
@@ -23,9 +30,19 @@ const MAX_LOCKED_BYTES = 2 * 1024 * 1024;
 export const MAX_PAUSE_DAYS = 60;
 export const REVIEW_EVERY_DAYS = 90;
 const TEST_LINK_MS = 24 * 3_600_000;
+const MB = 1024 * 1024;
+// Locked file = 12-byte IV + content + 16-byte tag; the page refuses more than 25 MB before locking.
+export const MAX_FILE_BYTES = 25 * MB + 28;
+export const MAX_FILES_BYTES = 300 * MB;
+export const MAX_FILES = 200;
 
 const b64 = /^[A-Za-z0-9+/=]+$/;
 const hex64 = /^[0-9a-f]{64}$/;
+const fileId = /^[0-9a-f]{32}$/;
+const fail = (status, message) => Object.assign(new Error(message), { status });
+// A small locked value from the page: { iv, ct } in base64.
+const sealed = (v, max) => v && typeof v.iv === 'string' && b64.test(v.iv) && v.iv.length <= 24
+  && typeof v.ct === 'string' && b64.test(v.ct) && v.ct.length <= max;
 const hash = (auth) => crypto.createHash('sha256').update(Buffer.from(auth, 'hex')).digest('hex');
 
 export function normalizePhone(value) {
@@ -51,6 +68,7 @@ export class Safe {
   constructor({ dir, notifyOwner, deliver, ownerPhone = () => '', log = console, now = () => Date.now() }) {
     this.file = path.join(dir, 'vault.json');
     this.dir = dir;
+    this.filesDir = path.join(dir, 'files');
     this.notifyOwner = notifyOwner; // (text) => Promise
     this.deliver = deliver; // ({ phone, text, document, fileName }) => Promise
     this.ownerPhone = ownerPhone; // () => the owner's own number, for "send a test to me"
@@ -59,6 +77,8 @@ export class Safe {
     this.state = null;
     this.failures = [];
     this.busy = false;
+    this.writing = Promise.resolve();
+    this.pending = { count: 0, bytes: 0 }; // uploads in progress, counted against the limits
   }
 
   async load() {
@@ -70,15 +90,20 @@ export class Safe {
     return this;
   }
 
-  async persist() {
-    await fs.mkdir(this.dir, { recursive: true, mode: 0o700 });
-    const tmp = `${this.file}.tmp`;
-    if (this.state) {
-      await fs.writeFile(tmp, JSON.stringify(this.state), { mode: 0o600 });
-      await fs.rename(tmp, this.file);
-    } else {
-      await fs.rm(this.file, { force: true });
-    }
+  // One write at a time: uploads and the timer can persist at the same moment.
+  persist() {
+    const write = async () => {
+      await fs.mkdir(this.dir, { recursive: true, mode: 0o700 });
+      const tmp = `${this.file}.tmp`;
+      if (this.state) {
+        await fs.writeFile(tmp, JSON.stringify(this.state), { mode: 0o600 });
+        await fs.rename(tmp, this.file);
+      } else {
+        await fs.rm(this.file, { force: true });
+      }
+    };
+    this.writing = this.writing.then(write, write);
+    return this.writing;
   }
 
   // What the owner's page shows. Never the locked bytes.
@@ -87,7 +112,7 @@ export class Safe {
     if (!s) return { exists: false, days: { warn: WARN_DAYS, release: RELEASE_DAYS } };
     const p = plan(s, this.now());
     return {
-      exists: true, salt: s.salt, iter: s.iter, updatedAt: s.updatedAt, entries: s.entries || 0,
+      exists: true, salt: s.salt, iter: s.iter, updatedAt: s.updatedAt, entries: s.entries || 0, files: (s.files || []).length,
       recipient: s.recipient, backup: s.backup || null, ownerName: s.ownerName, armed: s.armed,
       pausedUntil: s.pausedUntil && s.pausedUntil > this.now() ? s.pausedUntil : null, testedAt: s.testedAt || null,
       lastSeen: s.lastSeen, lastSeenVia: s.lastSeenVia, warned: s.warned, deadline: s.armed && !s.released ? p.deadline : null,
@@ -116,7 +141,115 @@ export class Safe {
 
   open(auth) {
     this.verify(auth);
-    return { iv: this.state.iv, ct: this.state.ct };
+    return { iv: this.state.iv, ct: this.state.ct, fileKey: this.state.fileKey || null, files: this.fileList() };
+  }
+
+  fileList() {
+    return (this.state?.files || []).map(({ id, size, at, updatedAt, meta }) => ({ id, size, at, updatedAt, meta }));
+  }
+
+  filePath(id) {
+    return path.join(this.filesDir, id);
+  }
+
+  findFile(id) {
+    const f = typeof id === 'string' && fileId.test(id) ? (this.state?.files || []).find((x) => x.id === id) : null;
+    if (!f) throw fail(404, 'That file is no longer in the vault.');
+    return f;
+  }
+
+  // The random key the files are locked with, itself locked with the passphrase key. Set once.
+  async setFileKey(auth, fileKey) {
+    this.verify(auth);
+    if (this.state.fileKey) throw fail(409, 'The vault changed in another window. Lock it and unlock it again.');
+    if (!sealed(fileKey, 128)) throw fail(400, 'missing file key');
+    this.state.fileKey = { iv: fileKey.iv, ct: fileKey.ct };
+    this.state.files = this.state.files || [];
+    await this.persist();
+    return { fileKey: this.state.fileKey, files: this.fileList() };
+  }
+
+  // Add a file, or (with id) replace one's content. The locked bytes are streamed to a
+  // temporary file and renamed into place, so a broken upload leaves the old one intact.
+  async putFile({ auth, id, meta, length }, body) {
+    this.verify(auth);
+    const s = this.state;
+    if (!s.fileKey) throw fail(409, 'The vault changed in another window. Lock it and unlock it again.');
+    if (!sealed(meta, 4096)) throw fail(400, 'missing file details');
+    const old = id ? this.findFile(id) : null;
+    const size = Number(length);
+    if (!Number.isInteger(size) || size < 29) throw fail(411, 'missing file size');
+    if (size > MAX_FILE_BYTES) throw fail(413, 'A file can be up to 25 MB.');
+    const files = s.files || [];
+    if (!old && files.length + this.pending.count >= MAX_FILES) throw fail(413, `The vault holds up to ${MAX_FILES} files. Delete some first.`);
+    const used = files.reduce((n, f) => n + f.size, 0) - (old?.size || 0);
+    if (used + this.pending.bytes + size > MAX_FILES_BYTES) throw fail(413, 'The vault holds up to 300 MB of files. Delete some first.');
+    this.pending.count += old ? 0 : 1;
+    this.pending.bytes += size;
+    const target = old?.id || crypto.randomBytes(16).toString('hex');
+    const tmp = path.join(this.filesDir, `${target}.${crypto.randomBytes(6).toString('hex')}.tmp`);
+    try {
+      await fs.mkdir(this.filesDir, { recursive: true, mode: 0o700 });
+      let got = 0;
+      const count = new Transform({
+        transform(chunk, _enc, done) {
+          got += chunk.length;
+          done(got > size ? fail(400, 'The file is larger than announced.') : null, chunk);
+        },
+      });
+      await pipeline(body, count, (await fs.open(tmp, 'wx', 0o600)).createWriteStream());
+      if (got !== size) throw fail(400, 'The upload was cut off. Try again.');
+      if (this.state !== s) throw fail(404, 'There is no private vault yet.'); // deleted meanwhile
+      if (old && !s.files.includes(old)) throw fail(404, 'That file is no longer in the vault.');
+      await fs.rename(tmp, this.filePath(target));
+    } catch (e) {
+      await fs.rm(tmp, { force: true });
+      throw e;
+    } finally {
+      this.pending.count -= old ? 0 : 1;
+      this.pending.bytes -= size;
+    }
+    const now = this.now();
+    if (old) Object.assign(old, { size, meta: { iv: meta.iv, ct: meta.ct }, updatedAt: now });
+    else s.files.push({ id: target, size, at: now, updatedAt: now, meta: { iv: meta.iv, ct: meta.ct } });
+    await this.seen('private vault');
+    return { files: this.fileList() };
+  }
+
+  async renameFile(auth, id, meta) {
+    this.verify(auth);
+    const f = this.findFile(id);
+    if (!sealed(meta, 4096)) throw fail(400, 'missing file details');
+    Object.assign(f, { meta: { iv: meta.iv, ct: meta.ct }, updatedAt: this.now() });
+    await this.seen('private vault');
+    return { files: this.fileList() };
+  }
+
+  async deleteFile(auth, id) {
+    this.verify(auth);
+    const f = this.findFile(id);
+    this.state.files = this.state.files.filter((x) => x !== f);
+    await this.seen('private vault');
+    await fs.rm(this.filePath(f.id), { force: true });
+    return { files: this.fileList() };
+  }
+
+  // The locked bytes of one file, for the owner's page.
+  ownerFile(auth, id) {
+    this.verify(auth);
+    const f = this.findFile(id);
+    return { path: this.filePath(f.id), size: f.size };
+  }
+
+  // The locked bytes of one file, for whoever holds the sent (or test) link.
+  releasedFile(token, id) {
+    if (!this.released(token)) return null;
+    try {
+      const f = this.findFile(id);
+      return { path: this.filePath(f.id), size: f.size };
+    } catch {
+      return null;
+    }
   }
 
   // Create, or (with the current passphrase) replace the content and settings.
@@ -132,6 +265,11 @@ export class Safe {
       const iter = Number(body.iter);
       if (!Number.isInteger(iter) || iter < 300_000) throw Object.assign(new Error('too few iterations'), { status: 400 });
       Object.assign(next, { verifier: hash(auth), salt: body.salt, iter });
+      // The file key is re-locked with the new passphrase by the page; without it the files would be lost.
+      if (!creating && next.fileKey) {
+        if (!sealed(body.fileKey, 128)) throw fail(400, 'Reload the page and try again: the files need the new passphrase too.');
+        next.fileKey = { iv: body.fileKey.iv, ct: body.fileKey.ct };
+      }
     }
     if (typeof body.iv !== 'string' || !b64.test(body.iv) || typeof body.ct !== 'string' || !b64.test(body.ct)) {
       throw Object.assign(new Error('missing locked content'), { status: 400 });
@@ -160,6 +298,7 @@ export class Safe {
       // already sent is taken back (its link stops working).
       lastSeen: now, lastSeenVia: 'private vault', warned: {}, released: null, token: null, sentTo: [], error: '',
     });
+    if (creating) await fs.rm(this.filesDir, { recursive: true, force: true }); // left over from a crash
     this.state = next;
     await this.persist();
     return this.view();
@@ -169,6 +308,7 @@ export class Safe {
     this.verify(auth);
     this.state = null;
     await this.persist();
+    await fs.rm(this.filesDir, { recursive: true, force: true });
   }
 
   // The owner did something: messaged Lorium, or used the console.
@@ -190,7 +330,8 @@ export class Safe {
     const s = this.state;
     if (!s || typeof token !== 'string') return null;
     const same = (t) => typeof t === 'string' && t.length === token.length && crypto.timingSafeEqual(Buffer.from(token), Buffer.from(t));
-    const data = { salt: s.salt, iter: s.iter, iv: s.iv, ct: s.ct, ownerName: s.ownerName, recipient: s.recipient.name };
+    const data = { salt: s.salt, iter: s.iter, iv: s.iv, ct: s.ct, ownerName: s.ownerName, recipient: s.recipient.name,
+      fileKey: s.fileKey || null, files: this.fileList(), filesUrl: `/whatsapp/safe/open/${token}/files/` };
     if (s.released && same(s.token)) return { ...data, at: s.released.at };
     if (s.test && s.test.until > this.now() && same(s.test.token)) return { ...data, at: s.test.at, test: true };
     return null;
@@ -216,7 +357,8 @@ export class Safe {
     const s = this.state;
     const link = s.site ? `${s.site.replace(/\/$/, '')}/whatsapp/safe/open/${token}` : '';
     const who = s.ownerName || 'The owner of this number';
-    const data = { salt: s.salt, iter: s.iter, iv: s.iv, ct: s.ct, ownerName: s.ownerName, recipient: toName, at: this.now(), test };
+    const data = { salt: s.salt, iter: s.iter, iv: s.iv, ct: s.ct, ownerName: s.ownerName, recipient: toName, at: this.now(), test,
+      fileKey: s.fileKey || null, files: this.fileList(), filesUrl: link ? `${link}/files/` : '' };
     const text = [
       ...(test ? ['🧪 *TEST of your private vault*: this is exactly what your person would receive. The link works for 24 hours.', ''] : []),
       `Hello ${toName},`,

@@ -50,10 +50,23 @@
   .meter { height: 4px; border-radius: 4px; background: var(--muted-bg); overflow: hidden; margin-top: 6px; } .meter i { display: block; height: 100%; width: 0; background: var(--bad); transition: width .2s; }
   .steps { margin: 0; padding-left: 18px; color: var(--text-2); } .steps li { margin: 3px 0; }
   .empty { color: var(--text-3); text-align: center; padding: 12px; }
+  .drop { border: 1.5px dashed #8a8a96; border-radius: 12px; padding: 14px; display: flex; gap: 10px; align-items: center; justify-content: space-between; flex-wrap: wrap; color: var(--text-2); }
+  .drop.over { border-color: var(--ring); background: #f4f5ff; }
+  .files { list-style: none; margin: 12px 0 0; padding: 0; }
+  .file { display: flex; gap: 8px 12px; align-items: center; flex-wrap: wrap; padding: 10px 0; border-top: 1px solid #ececf2; }
+  .file .name { flex: 1 1 240px; min-width: 0; }
+  .file .name b { display: block; font-weight: 600; overflow-wrap: anywhere; }
+  .file .acts { display: flex; gap: 6px; flex-wrap: wrap; }
+  .file .rename { display: flex; gap: 6px; flex: 1 1 100%; flex-wrap: wrap; } .file .rename input { flex: 1 1 200px; width: auto; }
+  .uploads { display: grid; gap: 6px; margin-top: 10px; font-size: 13px; color: var(--text-2); } .uploads:empty { display: none; }
+  .uploads progress { width: 100%; height: 6px; accent-color: var(--brand); }
+  button, label[for] { cursor: pointer; } button:disabled { cursor: not-allowed; }
+  button:hover:not(:disabled) { background: var(--muted-bg); } button.primary:hover:not(:disabled) { background: #3f3f46; }
 
   /* Phones: 16px fields (iOS zooms into smaller ones), 44px touch targets; a visible focus ring. */
   @media (max-width: 640px) { input, select, textarea { font-size: 16px !important; } }
   @media (pointer: coarse) { button, select, summary, .btn { min-height: 44px; } }
+  @media (max-width: 640px) { #files button { min-height: 44px; } .file .acts { width: 100%; display: grid; grid-template-columns: 1fr 1fr; } }
   :focus-visible { outline: 2px solid var(--ring, #7480f1); outline-offset: 2px; }
   @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation-duration: .01ms !important; transition-duration: .01ms !important; } }
 </style>
@@ -109,6 +122,21 @@
       <label style="margin-top:6px">Other notes (instructions, accounts, where things are)<textarea id="notes" rows="5"></textarea></label>
     </section>
 
+    <section class="card" id="files">
+      <h2>Files</h2>
+      <p class="note" style="margin:0 0 10px">Scans, documents, keys. Each file is locked in this browser before it is stored. Up to 25 MB each, 200 files and 300 MB in all. Files are kept as soon as they are added: no need to press Save.</p>
+      <div class="drop" id="f-drop">
+        <span>Drop files here, or</span>
+        <button type="button" class="flex0" id="f-pick">Choose files</button>
+        <input type="file" id="f-input" multiple hidden>
+        <input type="file" id="f-replace" hidden>
+      </div>
+      <div class="uploads" id="f-uploads" role="status" aria-live="polite"></div>
+      <label style="margin-top:12px" id="f-filter-label">Filter by name<input id="f-filter" type="search" autocomplete="off"></label>
+      <p class="note" id="f-count"></p>
+      <ul class="files" id="f-list"></ul>
+    </section>
+
     <section class="card">
       <h2>Who receives it</h2>
       <div class="row">
@@ -157,6 +185,8 @@
   let st = null; // server status
   let key = null; // { enc, auth } while unlocked
   let data = null; // { items, notes } while unlocked
+  let fk = null; // { raw, key }: the key the files are locked with, while unlocked
+  let files = []; // [{ id, size, at, updatedAt, meta, name, type, plain }] while unlocked
   let idle = null;
 
   function toast(msg, err) { document.querySelectorAll('.toast').forEach((x) => x.remove()); const t = document.createElement('div'); t.className = 'toast' + (err ? ' err' : ''); t.setAttribute('role', err ? 'alert' : 'status'); t.textContent = msg; document.body.appendChild(t); setTimeout(() => t.remove(), err ? 6000 : 2600); }
@@ -185,6 +215,13 @@
   async function unlockData(k, iv, ct) {
     return JSON.parse(new TextDecoder().decode(await crypto.subtle.decrypt({ name: 'AES-GCM', iv: unb64(iv) }, k.enc, unb64(ct))));
   }
+  // Files: a random key, kept locked with the passphrase key; names and contents each get a fresh IV.
+  async function seal(cryptoKey, u8) {
+    const iv = crypto.getRandomValues(new Uint8Array(12));
+    return { iv: b64(iv), ct: b64(new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, cryptoKey, u8))) };
+  }
+  const open1 = async (cryptoKey, v) => new Uint8Array(await crypto.subtle.decrypt({ name: 'AES-GCM', iv: unb64(v.iv) }, cryptoKey, unb64(v.ct)));
+  const asFileKey = async (raw) => ({ raw, key: await crypto.subtle.importKey('raw', raw, 'AES-GCM', false, ['encrypt', 'decrypt']) });
   function strength(p) { let s = Math.min(60, p.length * 3); if (/[a-z]/.test(p) && /[A-Z]/.test(p)) s += 10; if (/\d/.test(p)) s += 10; if (/[^A-Za-z0-9]/.test(p)) s += 10; if (/\s/.test(p.trim())) s += 10; return Math.min(100, s); }
   function checkNew(p, p2) {
     if (p.length < 12) throw new Error('Use at least 12 characters.');
@@ -209,7 +246,7 @@
       ...(st.pausedUntil ? [['Paused until', `${fmt(st.pausedUntil)}`]] : []),
       ['Last active', `${fmt(st.lastSeen)}<br><span class="note">${esc(st.lastSeenVia || '')}</span>`],
       st.released ? ['Sent on', fmt(st.released.at)] : ['Sends on', st.armed && st.deadline ? `${fmt(st.deadline)}<br><span class="note">${until(st.deadline)}${warned ? ` · ${warned} warning${warned > 1 ? 's' : ''} sent` : ''}</span>` : '—'],
-      ['Saved', `${fmt(st.updatedAt)}<br><span class="note">${st.entries} login${st.entries === 1 ? '' : 's'}${st.testedAt ? ` · tested ${fmt(st.testedAt).slice(0, 10)}` : ' · never tested'}</span>`],
+      ['Saved', `${fmt(st.updatedAt)}<br><span class="note">${st.entries} login${st.entries === 1 ? '' : 's'}${st.files ? ` · ${st.files} file${st.files === 1 ? '' : 's'}` : ''}${st.testedAt ? ` · tested ${fmt(st.testedAt).slice(0, 10)}` : ' · never tested'}</span>`],
     ].map(([k, v]) => `<div class="stat"><small>${k}</small><b>${v}</b></div>`).join('');
     if (st.released) b.innerHTML += '<div class="banner bad">The vault was sent. To take it back, unlock it and press Save: its link stops working and the 7 days start again.</div>';
   }
@@ -255,7 +292,7 @@
     const max = new Date(Date.now() + 60 * 86400000).toISOString().slice(0, 10); $('#pause').max = max; $('#pause').min = new Date().toISOString().slice(0, 10);
     renderEntries(); touch(); refresh();
   }
-  function lock() { key = null; data = null; $('#entries').innerHTML = ''; $('#notes').value = ''; clearTimeout(idle); refresh(); }
+  function lock() { key = null; data = null; fk = null; files = []; $('#entries').innerHTML = ''; $('#notes').value = ''; $('#f-list').innerHTML = ''; $('#f-filter').value = ''; clearTimeout(idle); refresh(); }
   function touch() { clearTimeout(idle); idle = setTimeout(() => { if (key) { lock(); toast('Locked after 10 minutes without activity.'); } }, 10 * 60 * 1000); }
   ['click', 'keydown'].forEach((ev) => document.addEventListener(ev, () => { if (key) touch(); }, true));
 
@@ -268,6 +305,7 @@
       backup: { name: $('#b-name').value, phone: $('#b-phone').value }, pausedUntil: pause, armed: $('#armed').checked };
     if (st.exists) body.auth = key.auth;
     if (extra.newKey) { body.salt = extra.salt; body.iter = ITER; if (st.exists) body.newAuth = extra.newKey.auth; else body.auth = extra.newKey.auth; }
+    if (extra.newKey && st.exists && fk) body.fileKey = await seal(extra.newKey.enc, fk.raw);
     st = { ...st, ...(await api('save', body)) };
     if (extra.newKey) key = extra.newKey;
     $('#saved-note').textContent = `Saved ${fmt(Date.now())}`;
@@ -284,7 +322,7 @@
       const salt = b64(crypto.getRandomValues(new Uint8Array(16)));
       const k = await derive($('#c-pass').value, salt, ITER);
       $('#c-pass').value = ''; $('#c-pass2').value = '';
-      key = k; data = { items: [], notes: '' };
+      key = k; data = { items: [], notes: '' }; fk = null; files = []; renderFiles();
       $('#armed').checked = false; // nothing is sent until a person is chosen and it is switched on
       await save({ newKey: k, salt });
       openEditor({ items: [], notes: '' }); $('#armed').checked = false;
@@ -296,9 +334,11 @@
     try {
       btn.disabled = true; btn.textContent = 'Unlocking…';
       const k = await derive($('#u-pass').value, st.salt, st.iter);
-      const { iv, ct } = await api('open', { auth: k.auth });
+      const { iv, ct, fileKey, files: list } = await api('open', { auth: k.auth });
       const content = await unlockData(k, iv, ct);
       $('#u-pass').value = ''; key = k; openEditor(content);
+      fk = fileKey ? await asFileKey(await open1(k.enc, fileKey)) : null;
+      await setFiles(list || []);
     } catch (e) { toast(e.message, true); } finally { btn.disabled = false; btn.textContent = 'Unlock'; }
   };
   $('#u-pass').onkeydown = (e) => { if (e.key === 'Enter') $('#u-go').click(); };
@@ -338,7 +378,141 @@
   };
   $('#del').onclick = async () => {
     if (!confirm('Delete the private vault for good? This cannot be undone.')) return;
-    try { await api('delete', { auth: key.auth }); key = null; data = null; toast('Deleted.'); refresh(); } catch (e) { toast(e.message, true); }
+    try { await api('delete', { auth: key.auth }); lock(); toast('Deleted.'); } catch (e) { toast(e.message, true); }
+  };
+
+  const MAX_FILE = 25 * 1024 * 1024; const MAX_FILES = 200;
+  const size = (n) => n < 1024 ? `${n} B` : n < 1048576 ? `${Math.round(n / 1024)} KB` : `${(n / 1048576).toFixed(1)} MB`;
+  const day = (t) => fmt(t).slice(0, 10);
+  const names = new Map(); // meta.ct -> { name, type, plain }, so a new list only opens what changed
+  async function setFiles(list) {
+    files = await Promise.all(list.map(async (f) => {
+      if (!names.has(f.meta.ct)) {
+        try { names.set(f.meta.ct, JSON.parse(new TextDecoder().decode(await open1(fk.key, f.meta)))); } catch { names.set(f.meta.ct, { name: '(name could not be read)', type: '', plain: f.size }); }
+      }
+      return { ...f, ...names.get(f.meta.ct) };
+    }));
+    files.sort((a, b) => b.at - a.at);
+    st.files = files.length; renderStatus(); renderFiles();
+  }
+  function renderFiles() {
+    const q = $('#f-filter').value.trim().toLowerCase();
+    const shown = files.filter((f) => f.name.toLowerCase().includes(q));
+    $('#f-filter-label').hidden = files.length < 2;
+    $('#f-count').textContent = files.length ? `${files.length} file${files.length === 1 ? '' : 's'}, ${size(files.reduce((n, f) => n + f.plain, 0))}` : '';
+    $('#f-list').innerHTML = !files.length ? '<li class="empty">No files yet.</li>' : !shown.length ? '<li class="empty">No file names match.</li>'
+      : shown.map((f) => `<li class="file" data-id="${f.id}">
+        <div class="name"><b>${esc(f.name)}</b><span class="note">${size(f.plain)} · added ${day(f.at)}${f.updatedAt - f.at > 1000 ? ` · changed ${day(f.updatedAt)}` : ''}</span></div>
+        <div class="acts">
+          <button type="button" data-act="get" aria-label="Download ${esc(f.name)}">Download</button>
+          <button type="button" data-act="rename" aria-label="Rename ${esc(f.name)}">Rename</button>
+          <button type="button" data-act="replace" aria-label="Replace ${esc(f.name)}">Replace</button>
+          <button type="button" class="danger" data-act="del" aria-label="Delete ${esc(f.name)}">Delete</button>
+        </div></li>`).join('');
+  }
+  function sendFile(body, headers, onProgress) {
+    return new Promise((resolve, reject) => {
+      const x = new XMLHttpRequest();
+      x.open('POST', '/whatsapp/safe/api/file-put');
+      x.setRequestHeader('Content-Type', 'application/octet-stream');
+      for (const [k, v] of Object.entries(headers)) x.setRequestHeader(k, v);
+      x.upload.onprogress = (e) => { if (e.lengthComputable) onProgress(e.loaded / e.total); };
+      x.onload = () => {
+        let d = {}; try { d = JSON.parse(x.responseText); } catch { /* not JSON */ }
+        if (x.status === 401) { (window.top || window).location.href = '/'; return reject(new Error('Signed out')); }
+        if (x.status >= 200 && x.status < 300) resolve(d); else reject(new Error(d.error || 'The upload failed. Try again.'));
+      };
+      x.onerror = () => reject(new Error('The upload failed. Check your connection and try again.'));
+      x.send(body);
+    });
+  }
+  // Locks each file here, then sends it. One at a time, so the limits are checked in order.
+  async function addFiles(list, replaceId) {
+    if (!key || !list.length) return;
+    if (!fk) {
+      const raw = crypto.getRandomValues(new Uint8Array(32));
+      await api('file-key', { auth: key.auth, fileKey: await seal(key.enc, raw) });
+      fk = await asFileKey(raw);
+    }
+    let added = 0; const failed = [];
+    for (const file of list) {
+      const row = document.createElement('div');
+      row.innerHTML = `<span></span><progress max="1" value="0"></progress>`;
+      const label = row.querySelector('span'); const bar = row.querySelector('progress');
+      label.textContent = `Locking ${file.name}…`;
+      $('#f-uploads').appendChild(row);
+      try {
+        if (file.size > MAX_FILE) throw new Error(`${file.name} is over 25 MB. Files can be up to 25 MB.`);
+        if (!replaceId && files.length >= MAX_FILES) throw new Error(`The vault holds up to ${MAX_FILES} files. Delete some first.`);
+        const content = await seal(fk.key, new Uint8Array(await file.arrayBuffer()));
+        const meta = await seal(fk.key, new TextEncoder().encode(JSON.stringify({ name: files.find((f) => f.id === replaceId)?.name || file.name, type: file.type, plain: file.size })));
+        const body = new Blob([unb64(content.iv), unb64(content.ct)]);
+        label.textContent = `Uploading ${file.name}…`;
+        const headers = { 'X-Vault-Auth': key.auth, 'X-Vault-Meta': btoa(JSON.stringify(meta)), ...(replaceId ? { 'X-Vault-Id': replaceId } : {}) };
+        const r = await sendFile(body, headers, (p) => { bar.value = p; touch(); });
+        await setFiles(r.files);
+        added++;
+        row.remove();
+      } catch (e) {
+        row.remove();
+        failed.push(e.message);
+      }
+    }
+    const done = !added ? '' : replaceId ? 'File replaced.' : added === 1 ? 'File added.' : `${added} files added.`;
+    if (failed.length) toast([done, ...failed].filter(Boolean).join(' '), true); else if (done) toast(done);
+  }
+  async function download(f) {
+    const r = await fetch('/whatsapp/safe/api/file-get', { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ auth: key.auth, id: f.id }) });
+    if (!r.ok) { const d = await r.json().catch(() => ({})); throw new Error(d.error || 'The download failed. Try again.'); }
+    const locked = new Uint8Array(await r.arrayBuffer());
+    const plain = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: locked.slice(0, 12) }, fk.key, locked.slice(12));
+    const url = URL.createObjectURL(new Blob([plain], { type: f.type || 'application/octet-stream' }));
+    const a = Object.assign(document.createElement('a'), { href: url, download: f.name });
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 60000);
+  }
+  function startRename(li, f) {
+    const box = document.createElement('div');
+    box.className = 'rename';
+    box.innerHTML = `<input aria-label="New name for ${esc(f.name)}" autocomplete="off"><button type="button" class="primary" data-act="rename-save">Save name</button><button type="button" data-act="rename-cancel">Cancel</button>`;
+    box.querySelector('input').value = f.name;
+    li.querySelector('.acts').hidden = true;
+    li.appendChild(box);
+    const inp = box.querySelector('input'); inp.focus(); inp.select();
+    inp.onkeydown = (e) => { if (e.key === 'Enter') box.querySelector('[data-act="rename-save"]').click(); if (e.key === 'Escape') { renderFiles(); $(`[data-id="${f.id}"] [data-act="rename"]`)?.focus(); } };
+  }
+  let replaceId = null;
+  $('#f-pick').onclick = () => $('#f-input').click();
+  $('#f-input').onchange = async () => { const list = [...$('#f-input').files]; $('#f-input').value = ''; await addFiles(list); };
+  $('#f-replace').onchange = async () => { const list = [...$('#f-replace').files].slice(0, 1); $('#f-replace').value = ''; const id = replaceId; replaceId = null; await addFiles(list, id); };
+  $('#f-filter').oninput = renderFiles;
+  const drop = $('#f-drop');
+  drop.ondragover = (e) => { e.preventDefault(); drop.classList.add('over'); };
+  drop.ondragleave = () => drop.classList.remove('over');
+  drop.ondrop = (e) => { e.preventDefault(); drop.classList.remove('over'); addFiles([...(e.dataTransfer?.files || [])]); };
+  // A file dropped beside the box would open in this tab and lose what is unlocked.
+  ['dragover', 'drop'].forEach((ev) => window.addEventListener(ev, (e) => { if (!drop.contains(e.target)) e.preventDefault(); }));
+  $('#f-list').onclick = async (e) => {
+    const btn = e.target.closest('[data-act]'); if (!btn) return;
+    const li = btn.closest('[data-id]'); const f = files.find((x) => x.id === li.dataset.id); if (!f) return;
+    const act = btn.dataset.act;
+    if (act === 'rename') return startRename(li, f);
+    if (act === 'rename-cancel') { renderFiles(); return $(`[data-id="${f.id}"] [data-act="rename"]`)?.focus(); }
+    if (act === 'replace') { replaceId = f.id; return $('#f-replace').click(); }
+    if (act === 'del' && !confirm(`Delete ${f.name} from the vault? This cannot be undone.`)) return;
+    btn.disabled = true;
+    try {
+      if (act === 'get') { btn.textContent = 'Opening…'; await download(f); }
+      if (act === 'del') { await setFiles((await api('file-delete', { auth: key.auth, id: f.id })).files); toast('File deleted.'); }
+      if (act === 'rename-save') {
+        const name = li.querySelector('.rename input').value.trim();
+        if (!name) throw new Error('Give the file a name.');
+        const meta = await seal(fk.key, new TextEncoder().encode(JSON.stringify({ name, type: f.type, plain: f.plain })));
+        await setFiles((await api('file-rename', { auth: key.auth, id: f.id, meta })).files);
+        toast('Renamed.');
+        $(`[data-id="${f.id}"] [data-act="rename"]`)?.focus();
+      }
+    } catch (err) { toast(err.message, true); } finally { if (btn.isConnected) { btn.disabled = false; if (act === 'get') btn.textContent = 'Download'; } }
   };
 
   refresh().catch((e) => toast(e.message, true));

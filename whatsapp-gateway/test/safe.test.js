@@ -37,7 +37,7 @@ test('only the passphrase key opens, changes or deletes it; the file holds only 
   await safe.save({ ...base, auth: auth('right') });
   const file = await fs.readFile(path.join(dir, 'vault.json'), 'utf8');
   assert.ok(!file.includes(auth('right')));
-  assert.deepEqual(safe.open(auth('right')), { iv: base.iv, ct: base.ct });
+  assert.deepEqual(safe.open(auth('right')), { iv: base.iv, ct: base.ct, fileKey: null, files: [] });
   assert.throws(() => safe.open(auth('wrong')), /Wrong passphrase/);
   await assert.rejects(safe.save({ ...base, auth: auth('wrong'), ct: 'b3ZlcndyaXR0ZW4=' }), /Wrong passphrase/);
   await assert.rejects(safe.remove(auth('wrong')), /Wrong passphrase/);

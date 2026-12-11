@@ -26,6 +26,11 @@
   .field code { font: 14px ui-monospace, Menlo, monospace; word-break: break-all; }
   pre { white-space: pre-wrap; font: inherit; margin: 0; }
   .muted { color: var(--text-3); font-size: 13px; }
+  .files { list-style: none; margin: 0; padding: 0; }
+  .file { display: flex; gap: 8px 12px; align-items: center; flex-wrap: wrap; padding: 10px 0; border-top: 1px solid #f0f0f5; }
+  .file div { flex: 1 1 220px; min-width: 0; } .file b { display: block; overflow-wrap: anywhere; }
+  @media (max-width: 480px) { .file button { width: 100%; } }
+  button:disabled { opacity: .6; cursor: not-allowed; }
 
   /* Phones: 16px fields (iOS zooms into smaller ones), 44px touch targets; a visible focus ring. */
   @media (max-width: 640px) { input, select, textarea { font-size: 16px !important; } }
@@ -58,6 +63,8 @@
   if (D.ownerName) { $('#title').textContent = `Private vault from ${D.ownerName}`; document.title = $('#title').textContent; }
   if (D.recipient) $('#lede').textContent = `Hello ${D.recipient}. ${D.ownerName || 'Its owner'} asked for this to be sent to you if they did not respond for 7 days. It is locked: type the passphrase they gave you.`;
 
+  let fileKey = null; let files = [];
+  const size = (n) => n < 1024 ? `${n} B` : n < 1048576 ? `${Math.round(n / 1024)} KB` : `${(n / 1048576).toFixed(1)} MB`;
   async function open() {
     $('#err').textContent = '';
     if (!window.crypto?.subtle) { $('#err').textContent = 'This browser cannot open it here. Open the link in Chrome or Safari instead.'; return; }
@@ -67,7 +74,16 @@
       const bits = new Uint8Array(await crypto.subtle.deriveBits({ name: 'PBKDF2', salt: unb64(D.salt), iterations: D.iter, hash: 'SHA-256' }, base, 512));
       const key = await crypto.subtle.importKey('raw', bits.slice(0, 32), 'AES-GCM', false, ['decrypt']);
       const plain = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: unb64(D.iv) }, key, unb64(D.ct));
-      show(JSON.parse(new TextDecoder().decode(plain)));
+      const v = JSON.parse(new TextDecoder().decode(plain));
+      // Files: their key is locked with the passphrase key; each name and content with that key.
+      if (D.fileKey && D.files?.length) {
+        const raw = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: unb64(D.fileKey.iv) }, key, unb64(D.fileKey.ct));
+        fileKey = await crypto.subtle.importKey('raw', raw, 'AES-GCM', false, ['decrypt']);
+        files = await Promise.all(D.files.map(async (f) => {
+          try { return { ...f, ...JSON.parse(new TextDecoder().decode(await crypto.subtle.decrypt({ name: 'AES-GCM', iv: unb64(f.meta.iv) }, fileKey, unb64(f.meta.ct)))) }; } catch { return { ...f, name: 'file', plain: f.size }; }
+        }));
+      }
+      show(v);
     } catch {
       $('#err').textContent = 'That passphrase does not open it. Check spelling, spaces and capital letters.';
     } finally { $('#go').disabled = false; $('#go').textContent = 'Open'; }
@@ -77,13 +93,30 @@
     const field = (label, value, secret) => value ? `<div class="field"><small>${label}</small><code>${esc(value)}</code><button class="small" data-copy="${esc(value)}">Copy</button></div>` : '';
     const items = (v.items || []).map((e) => `<div class="card item"><h3>${esc(e.title || 'Login')}</h3>
       ${field('Username', e.user)}${field('Password', e.secret)}${field('Website', e.url)}${e.notes ? `<div class="field"><small>Notes</small><span>${esc(e.notes)}</span><span></span></div>` : ''}</div>`).join('');
-    $('#out').innerHTML = (items || '') + (v.notes ? `<div class="card"><h3 style="margin:0 0 8px">Notes</h3><pre>${esc(v.notes)}</pre></div>` : '') +
+    const fileList = files.length ? `<div class="card"><h3 style="margin:0 0 8px">Files</h3>${D.filesUrl ? '' : '<p class="muted">Open the link in the message to download these.</p>'}<ul class="files">${files.map((f, i) => `<li class="file"><div><b>${esc(f.name)}</b><span class="muted">${size(f.plain)}</span></div>${D.filesUrl ? `<button class="small" data-file="${i}" aria-label="Download ${esc(f.name)}">Download</button>` : ''}</li>`).join('')}</ul><div class="err" id="f-err" role="alert"></div></div>` : '';
+    $('#out').innerHTML = (items || '') + (v.notes ? `<div class="card"><h3 style="margin:0 0 8px">Notes</h3><pre>${esc(v.notes)}</pre></div>` : '') + fileList +
       '<p class="muted">Keep this safe. Close this page when you are done.</p>';
     $('#out').hidden = false;
   }
   $('#go').onclick = open;
   $('#pass').onkeydown = (e) => { if (e.key === 'Enter') open(); };
-  document.addEventListener('click', (e) => { const b = e.target.closest('[data-copy]'); if (!b) return; navigator.clipboard?.writeText(b.dataset.copy).then(() => { b.textContent = 'Copied'; setTimeout(() => { b.textContent = 'Copy'; }, 1500); }); });
+  async function download(b) {
+    const f = files[Number(b.dataset.file)];
+    $('#f-err').textContent = ''; b.disabled = true; b.textContent = 'Downloading…';
+    try {
+      const r = await fetch(D.filesUrl + f.id);
+      if (!r.ok) throw new Error();
+      const locked = new Uint8Array(await r.arrayBuffer());
+      const plain = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: locked.slice(0, 12) }, fileKey, locked.slice(12));
+      const url = URL.createObjectURL(new Blob([plain], { type: f.type || 'application/octet-stream' }));
+      const a = Object.assign(document.createElement('a'), { href: url, download: f.name });
+      document.body.appendChild(a); a.click(); a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 60000);
+    } catch {
+      $('#f-err').textContent = `${f.name} could not be downloaded. Check your connection; if it still fails, the link is no longer active.`;
+    } finally { b.disabled = false; b.textContent = 'Download'; }
+  }
+  document.addEventListener('click', (e) => { const fb = e.target.closest('[data-file]'); if (fb) { download(fb); return; } const b = e.target.closest('[data-copy]'); if (!b) return; navigator.clipboard?.writeText(b.dataset.copy).then(() => { b.textContent = 'Copied'; setTimeout(() => { b.textContent = 'Copy'; }, 1500); }); });
 })();
 </script>
 </body>

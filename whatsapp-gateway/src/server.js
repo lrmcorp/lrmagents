@@ -9,6 +9,7 @@ import { Accounts, LORIUM, journal, onOwnerMessage, useDesignated } from './acco
 import { Designated } from './designated.js';
 import { Safe, normalizePhone } from './safe.js';
 import crypto from 'node:crypto';
+import { createReadStream } from 'node:fs';
 import dns from 'node:dns/promises';
 import net from 'node:net';
 import { consoleUser, listAgents } from './cowagent.js';
@@ -126,6 +127,17 @@ function internalCaller(req) {
   return given.length === want.length && crypto.timingSafeEqual(given, want);
 }
 
+// The locked bytes of a vault file, as they are on disk.
+async function sendLocked(res, file, extra = {}) {
+  const stream = createReadStream(file.path);
+  await new Promise((resolve, reject) => { stream.once('open', resolve); stream.once('error', reject); });
+  res.writeHead(200, {
+    'Content-Type': 'application/octet-stream', 'Content-Length': file.size, 'Cache-Control': 'no-store',
+    'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'same-origin', ...extra,
+  });
+  stream.pipe(res);
+}
+
 function send(res, status, body, type = 'application/json; charset=utf-8') {
   const data = typeof body === 'string' || Buffer.isBuffer(body) ? body : JSON.stringify(body);
   res.writeHead(status, {
@@ -154,8 +166,10 @@ async function readJson(req, limit = 64 * 1024) {
 
 // Writes must come from this site's own page: JSON only, and a same-host Origin
 // when the browser sends one.
-function sameSite(req) {
-  if (!String(req.headers['content-type'] || '').startsWith('application/json')) return false;
+// A JSON (or, for vault uploads, octet-stream with a custom header) body cannot be sent
+// cross-site without a preflight, which this server never answers.
+function sameSite(req, type = 'application/json') {
+  if (!String(req.headers['content-type'] || '').startsWith(type)) return false;
   const origin = req.headers.origin;
   if (!origin) return true;
   try {
@@ -248,6 +262,14 @@ async function route(req, res) {
     res.setHeader('X-Robots-Tag', 'noindex');
     return send(res, 200, openerPage(data), 'text/html; charset=utf-8');
   }
+  // A file in it, for the same link holder. Any origin may fetch it (the bytes are locked and
+  // the link is the secret), so the page attached to the WhatsApp message can fetch it too.
+  const openedFile = url.pathname.match(/^\/whatsapp\/safe\/open\/([A-Za-z0-9_-]{20,64})\/files\/([0-9a-f]{32})$/);
+  if (openedFile && req.method === 'GET') {
+    const file = safe.releasedFile(openedFile[1], openedFile[2]);
+    if (!file) return send(res, 404, 'This link is not active.', 'text/plain; charset=utf-8');
+    return sendLocked(res, file, { 'Access-Control-Allow-Origin': '*', 'X-Robots-Tag': 'noindex' });
+  }
   if (url.pathname === '/whatsapp') {
     res.writeHead(308, { Location: '/whatsapp/' });
     return res.end();
@@ -278,6 +300,18 @@ async function route(req, res) {
       return send(res, 200, { ...safe.view(), lorium: (await accounts.view(SAFE_AGENT)).status });
     }
     if (req.method !== 'POST') return send(res, 405, { error: 'method not allowed' });
+    // Add or replace a file: the locked bytes are the body, streamed to disk.
+    if (op === 'file-put') {
+      if (!sameSite(req, 'application/octet-stream') || !req.headers['x-vault-auth']) return send(res, 403, { error: 'cross-site request refused' });
+      try {
+        const meta = JSON.parse(Buffer.from(String(req.headers['x-vault-meta'] || ''), 'base64').toString('utf8') || 'null');
+        return send(res, 200, await safe.putFile({ auth: String(req.headers['x-vault-auth']), id: req.headers['x-vault-id'] || null, meta, length: req.headers['content-length'] }, req));
+      } catch (error) {
+        // Refused before the body was read: drop the connection rather than read up to 25 MB.
+        if (!req.complete) res.setHeader('Connection', 'close');
+        return send(res, error.status || 500, { error: error.status ? error.message : 'internal error' });
+      }
+    }
     if (!sameSite(req)) return send(res, 403, { error: 'cross-site request refused' });
     const body = await readJson(req, 3 * 1024 * 1024);
     try {
@@ -296,6 +330,10 @@ async function route(req, res) {
       }
       if (op === 'save') return send(res, 200, await safe.save(body, siteOf(req)));
       if (op === 'delete') { await safe.remove(body.auth); return send(res, 200, { ok: true }); }
+      if (op === 'file-key') return send(res, 200, await safe.setFileKey(body.auth, body.fileKey));
+      if (op === 'file-get') return await sendLocked(res, safe.ownerFile(body.auth, body.id));
+      if (op === 'file-rename') return send(res, 200, await safe.renameFile(body.auth, body.id, body.meta));
+      if (op === 'file-delete') return send(res, 200, await safe.deleteFile(body.auth, body.id));
     } catch (error) {
       return send(res, error.status || 500, { error: error.status ? error.message : 'internal error' });
     }
