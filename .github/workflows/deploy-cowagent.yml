@@ -154,7 +154,7 @@ jobs:
           # Lorium's notes on admin replies, saved to Drive through the owner's Apps Script web app.
           LRMAGENT_DRIVE_WEBAPP_URL: ${{ secrets.LRMAGENT_DRIVE_WEBAPP_URL }}
           LRMAGENT_DRIVE_SECRET: ${{ secrets.LRMAGENT_DRIVE_SECRET }}
-          LRMAGENT_DRIVE_GROUPS: ${{ vars.LRMAGENT_DRIVE_GROUPS || 'daily dose gg' }}
+          LRMAGENT_DRIVE_GROUPS: ${{ vars.LRMAGENT_DRIVE_GROUPS || 'all' }}
         run: |
           host="${AGENT_DOMAIN%%,*}"; export WEB_PUBLIC_URL="https://${host// /}"
           if [[ ${#WEB_PASSWORD} -lt 12 ]]; then

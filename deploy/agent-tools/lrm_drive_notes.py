@@ -25,7 +25,7 @@ from common.log import logger
 WEBAPP = os.environ.get("LRMAGENT_DRIVE_WEBAPP_URL", "").strip()
 SECRET = os.environ.get("LRMAGENT_DRIVE_SECRET", "").strip()
 FOLDER = os.environ.get("LRMAGENT_DRIVE_FOLDER", "18ZtqKQ3WzE_OXoZsr3ZXnAfvulbb3zzC").strip()
-GROUPS = [g.strip().lower() for g in os.environ.get("LRMAGENT_DRIVE_GROUPS", "daily dose gg").split(",") if g.strip()]
+GROUPS = [g.strip().lower() for g in os.environ.get("LRMAGENT_DRIVE_GROUPS", "all").split(",") if g.strip()]
 SLOTS = [int(h) for h in os.environ.get("LRMAGENT_REPORT_HOURS", "10,15,20").split(",") if h.strip().isdigit()]
 GATEWAY = os.environ.get("LRMAGENT_GATEWAY_URL", "http://whatsapp-gateway:8080").rstrip("/")
 MODEL = os.environ.get("LRMAGENT_DRIVE_MODEL", "deepseek-flash")

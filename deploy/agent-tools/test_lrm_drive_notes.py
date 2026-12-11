@@ -15,6 +15,7 @@ _mod("common")
 _mod("common.log").logger = types.SimpleNamespace(info=lambda *a, **k: None, warning=lambda *a, **k: None)
 _mod("config").conf = lambda: {"deepseek_api_key": "sk-test"}
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+os.environ["LRMAGENT_DRIVE_GROUPS"] = "daily dose gg"
 import lrm_drive_notes as n  # noqa: E402
 
 FAILS = []
