@@ -58,9 +58,9 @@ class LrmGoogleHandler:
                 g.update(client_id=cid, client_secret=secret)
                 return _ok(**g.public_view())
             if op == "connect":
-                return _ok(url=g.auth_link(_host()))
+                return _ok(url=g.auth_link(_host(), "drive" if body.get("slot") == "drive" else ""))
             if op == "disconnect":
-                g.disconnect()
+                g.disconnect("drive" if body.get("slot") == "drive" else "")
                 return _ok(**g.public_view())
             if op == "brief":
                 time_text = str(body.get("time") or "07:00")

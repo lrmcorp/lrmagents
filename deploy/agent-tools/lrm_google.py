@@ -31,6 +31,10 @@ from common.log import logger
 
 SCOPES = ["openid", "email", "https://www.googleapis.com/auth/gmail.readonly",
           "https://www.googleapis.com/auth/gmail.compose", "https://www.googleapis.com/auth/calendar.events"]
+# A second, separate sign-in for Drive (the account that owns the shared folders, e.g. the company's),
+# so Gmail/Calendar can stay on the owner's own account. Full Drive scope: the files go into a folder
+# the owner made, which the narrower drive.file scope cannot see.
+DRIVE_SCOPES = ["openid", "email", "https://www.googleapis.com/auth/drive"]
 AUTH_URL = "https://accounts.google.com/o/oauth2/v2/auth"
 TOKEN_URL = "https://oauth2.googleapis.com/token"
 GMAIL = "https://gmail.googleapis.com/gmail/v1/users/me"
@@ -88,6 +92,8 @@ def public_view():
         "connected": bool((data.get("tokens") or {}).get("refresh_token")),
         "email": data.get("email", ""),
         "connected_at": data.get("connected_at"),
+        "drive": {"connected": bool(((data.get("drive") or {}).get("tokens") or {}).get("refresh_token")),
+                  "email": (data.get("drive") or {}).get("email", "")},
         "brief": {"enabled": bool(brief.get("enabled")), "time": brief.get("time", "07:00"),
                   "agent": brief.get("agent", ""), "last_run": brief.get("last_run", ""), "last_error": brief.get("last_error", "")},
     }
@@ -102,19 +108,24 @@ def redirect_uri(host_header=""):
     return f"{base}/api/lrm/google/callback"
 
 
-def auth_link(host_header=""):
+def auth_link(host_header="", slot=""):
+    """slot "" = Gmail/Calendar sign-in; "drive" = the separate Drive sign-in."""
     data = load()
     if not (data.get("client_id") and data.get("client_secret")):
         raise GoogleError("Save your Google OAuth client ID and secret first.")
     state = secrets.token_urlsafe(24)
-    _states[state] = time.time()
+    _states[state] = (time.time(), slot)
     for s, t in list(_states.items()):
-        if time.time() - t > 900:
+        if time.time() - t[0] > 900:
             _states.pop(s, None)
-    return AUTH_URL + "?" + urllib.parse.urlencode({
-        "client_id": data["client_id"], "redirect_uri": redirect_uri(host_header), "response_type": "code",
-        "scope": " ".join(SCOPES), "access_type": "offline", "prompt": "consent", "include_granted_scopes": "true", "state": state,
-    })
+    fields = {"client_id": data["client_id"], "redirect_uri": redirect_uri(host_header), "response_type": "code",
+              "scope": " ".join(DRIVE_SCOPES if slot == "drive" else SCOPES), "access_type": "offline", "prompt": "consent",
+              "state": state}
+    if slot == "drive":
+        fields["prompt"] = "consent select_account"  # pick the account that owns the folder
+    else:
+        fields["include_granted_scopes"] = "true"
+    return AUTH_URL + "?" + urllib.parse.urlencode(fields)
 
 
 def _post_form(url, fields):
@@ -134,7 +145,7 @@ def _post_form(url, fields):
 def finish(code, state, host_header=""):
     if not state or state not in _states:
         raise GoogleError("This sign-in link expired. Start again from the Connections page.")
-    _states.pop(state, None)
+    _, slot = _states.pop(state)
     data = load()
     tokens = _post_form(TOKEN_URL, {"code": code, "client_id": data["client_id"], "client_secret": data["client_secret"],
                                     "redirect_uri": redirect_uri(host_header), "grant_type": "authorization_code"})
@@ -148,13 +159,26 @@ def finish(code, state, host_header=""):
         email_addr = json.loads(base64.urlsafe_b64decode(payload + "=" * (-len(payload) % 4))).get("email", "")
     except Exception:
         pass
-    update(tokens={k: tokens.get(k) for k in ("access_token", "refresh_token", "expires_at", "scope")}, email=email_addr,
-           connected_at=time.time())
+    kept = {k: tokens.get(k) for k in ("access_token", "refresh_token", "expires_at", "scope")}
+    if slot == "drive":
+        update(drive={"tokens": kept, "email": email_addr, "connected_at": time.time()})
+    else:
+        update(tokens=kept, email=email_addr, connected_at=time.time())
     return email_addr
 
 
-def disconnect():
+def disconnect(slot=""):
     data = load()
+    if slot == "drive":
+        token = ((data.get("drive") or {}).get("tokens") or {}).get("refresh_token")
+        if token:
+            try:
+                _post_form("https://oauth2.googleapis.com/revoke", {"token": token})
+            except Exception:
+                pass
+        data.pop("drive", None)
+        save(data)
+        return
     token = (data.get("tokens") or {}).get("refresh_token")
     if token:
         try:
@@ -166,10 +190,11 @@ def disconnect():
     save(data)
 
 
-def _access_token():
+def _access_token(slot=""):
     with _lock:
         data = load()
-        tokens = data.get("tokens") or {}
+        holder = (data.get("drive") or {}) if slot == "drive" else data
+        tokens = holder.get("tokens") or {}
         if not tokens.get("refresh_token"):
             raise GoogleError("Google is not connected. Connect it on the console's Connections page.")
         if tokens.get("access_token") and tokens.get("expires_at", 0) > time.time():
@@ -183,9 +208,45 @@ def _access_token():
                                   "(if it keeps expiring weekly, publish the OAuth app: Google Cloud → OAuth consent screen → Publish).")
             raise
         tokens.update(access_token=fresh["access_token"], expires_at=time.time() + int(fresh.get("expires_in", 3600)) - 60)
-        data["tokens"] = tokens
+        holder["tokens"] = tokens
+        if slot == "drive":
+            data["drive"] = holder
         save(data)
         return tokens["access_token"]
+
+
+def drive_connected():
+    return bool(((load().get("drive") or {}).get("tokens") or {}).get("refresh_token"))
+
+
+def drive_upload(name, content, folder_id, file_id=""):
+    """Create a text file in folder_id, or replace file_id's content. Returns the file id."""
+    token = _access_token("drive")
+    if file_id:
+        url = f"https://www.googleapis.com/upload/drive/v3/files/{file_id}?uploadType=media&supportsAllDrives=true"
+        req = urllib.request.Request(url, data=content.encode("utf-8"), method="PATCH",
+                                     headers={"Authorization": f"Bearer {token}", "Content-Type": "text/plain; charset=utf-8"})
+    else:
+        boundary = "lrm" + secrets.token_hex(12)
+        meta = json.dumps({"name": name, "parents": [folder_id], "mimeType": "text/plain"})
+        body = (f"--{boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n{meta}\r\n"
+                f"--{boundary}\r\nContent-Type: text/plain; charset=UTF-8\r\n\r\n").encode() + content.encode("utf-8") + f"\r\n--{boundary}--".encode()
+        req = urllib.request.Request("https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&supportsAllDrives=true&fields=id",
+                                     data=body, method="POST",
+                                     headers={"Authorization": f"Bearer {token}", "Content-Type": f"multipart/related; boundary={boundary}"})
+    try:
+        with urllib.request.urlopen(req, timeout=60) as r:
+            return json.loads(r.read() or b"{}").get("id") or file_id
+    except urllib.error.HTTPError as e:
+        try:
+            message = json.loads(e.read() or b"{}").get("error", {}).get("message")
+        except ValueError:
+            message = None
+        if e.code == 403 and message and "has not been used" in message:
+            message = "The Google Drive API is not enabled. In Google Cloud → APIs & Services, enable the Google Drive API."
+        if e.code == 404 and not file_id:
+            message = "The Drive folder was not found for the connected account. Sign in to Drive with the account that owns it."
+        raise GoogleError(message or f"Google Drive answered {e.code}")
 
 
 def _api(method, url, body=None, params=None):

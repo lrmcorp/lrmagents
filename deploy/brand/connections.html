@@ -74,6 +74,13 @@
     <div class="row"><button id="g-save"><i class="fas fa-floppy-disk"></i>Save client</button><button class="primary" id="g-connect"><i class="fab fa-google"></i>Connect Google</button></div>
   </section>
 
+  <section class="card" id="drive">
+    <div class="head"><span class="icon"><i class="fab fa-google-drive"></i></span><span class="grow"><b>Google Drive</b><small>Where Lorium saves its notes on the admins' replies (HR Group → AI folder). Sign in with the account that owns that folder.</small></span><span id="d-pill"></span></div>
+    <p class="note" id="d-who"></p>
+    <p class="note">Uses the Google client saved above. In Google Cloud, also enable the <a href="https://console.cloud.google.com/apis/library/drive.googleapis.com" target="_blank" rel="noopener">Google Drive API</a>, and add the folder owner's address as a test user if the app is not published.</p>
+    <div class="row"><button class="primary" id="d-connect"><i class="fab fa-google-drive"></i>Connect Drive</button><button class="danger" id="d-disconnect" hidden><i class="fas fa-link-slash"></i>Disconnect Drive</button></div>
+  </section>
+
   <section class="card" id="brief">
     <div class="head"><span class="icon"><i class="fas fa-sun"></i></span><span class="grow"><b>Morning brief</b><small>Every day on your WhatsApp: today's meetings, important unread mail and today's reminders.</small></span><span id="b-pill"></span></div>
     <div class="row">
@@ -111,6 +118,13 @@ function render() {
   $('#g-secret').placeholder = s.client_set ? 'saved (enter a new one to replace)' : 'GOCSPX-…';
   $('#g-connect').innerHTML = `<i class="fab fa-google"></i>${s.connected ? 'Connect again' : 'Connect Google'}`;
   $('#g-connect').hidden = s.connected;
+  const dr = s.drive || {};
+  $('#d-pill').innerHTML = dr.connected ? '<span class="pill ok"><i class="fas fa-check"></i>Connected</span>' : '<span class="pill no">Not connected</span>';
+  $('#d-who').innerHTML = dr.connected ? `Signed in as <b>${esc(dr.email || 'a Google account')}</b>` : '';
+  $('#d-who').hidden = !dr.connected;
+  $('#d-connect').innerHTML = `<i class="fab fa-google-drive"></i>${dr.connected ? 'Connect again' : 'Connect Drive'}`;
+  $('#d-connect').disabled = !s.client_set;
+  $('#d-disconnect').hidden = !dr.connected;
   const b = s.brief;
   $('#b-on').checked = b.enabled; $('#b-time').value = b.time || '07:00';
   $('#b-pill').innerHTML = b.enabled ? `<span class="pill ok">Daily at ${esc(b.time)}</span>` : '<span class="pill no">Off</span>';
@@ -126,23 +140,25 @@ async function load() {
     $('#b-agent').value = state.brief.agent || agents.default_agent_id || '';
   } catch (e) { toast(e.message, true); }
 }
-async function connect() {
+async function connect(slot) {
   try {
-    const { url } = await api({ op: 'connect' });
+    const { url } = await api({ op: 'connect', slot: slot === 'drive' ? 'drive' : '' });
     const w = window.open(url, '_blank', 'noopener=no,width=560,height=720');
     if (!w) location.href = url;
   } catch (e) { toast(e.message, true); }
 }
 window.addEventListener('message', (e) => { if (e.data === 'lrm-google-done') { toast('Google connected'); load(); } });
-window.addEventListener('focus', () => { if (state && !state.connected) load(); });
+window.addEventListener('focus', () => { if (state && !(state.connected && state.drive?.connected)) load(); });
 $('#g-redirect').onclick = () => navigator.clipboard?.writeText(state.redirect_uri).then(() => toast('Copied'));
 $('#g-save').onclick = async () => {
   const secret = $('#g-secret').value.trim();
   if (!secret && state.client_set && $('#g-id').value.trim() === state.client_id) return toast('Already saved');
   try { state = { ...state, ...(await api({ op: 'client', client_id: $('#g-id').value.trim(), client_secret: secret })) }; $('#g-secret').value = ''; render(); toast('Saved. Now press Connect Google.'); } catch (e) { toast(e.message, true); }
 };
-$('#g-connect').onclick = connect;
-$('#g-reconnect').onclick = connect;
+$('#g-connect').onclick = () => connect('');
+$('#g-reconnect').onclick = () => connect('');
+$('#d-connect').onclick = () => connect('drive');
+$('#d-disconnect').onclick = async () => { if (!confirm('Disconnect Drive? Lorium stops saving its notes to Drive.')) return; try { state = { ...state, ...(await api({ op: 'disconnect', slot: 'drive' })) }; render(); } catch (e) { toast(e.message, true); } };
 $('#g-disconnect').onclick = async () => { if (!confirm('Disconnect Google? Agents will no longer see your mail or calendar.')) return; try { state = { ...state, ...(await api({ op: 'disconnect' })) }; render(); } catch (e) { toast(e.message, true); } };
 $('#b-save').onclick = async () => { try { state = { ...state, ...(await api({ op: 'brief', enabled: $('#b-on').checked, time: $('#b-time').value, agent: $('#b-agent').value })) }; render(); toast('Saved'); } catch (e) { toast(e.message, true); } };
 $('#b-test').onclick = async () => { try { const d = await api({ op: 'brief_test' }); toast(d.message); setTimeout(load, 90000); } catch (e) { toast(e.message, true); } };

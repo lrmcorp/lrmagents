@@ -6,9 +6,9 @@ each report posted at a report hour (10:00, 15:00, 20:00 WIB) writes one text fi
 group into the owner's Drive folder: created within 30 minutes of the report, then extended below
 when admins or Lorium write again. Lorium's own behaviour in the groups does not change.
 
-Drive is written through a Google Apps Script web app deployed by the folder's owner
-(LRMAGENT_DRIVE_WEBAPP_URL, secret LRMAGENT_DRIVE_SECRET): it runs as that account, so the files
-use its storage and no token expires. LRMAGENT_DRIVE_GROUPS limits it to groups whose name
+Drive is written with the separate Drive sign-in on the Connections page (the folder owner's account;
+folder LRMAGENT_DRIVE_FOLDER), or else through an Apps Script web app run by that account
+(LRMAGENT_DRIVE_WEBAPP_URL, secret LRMAGENT_DRIVE_SECRET). LRMAGENT_DRIVE_GROUPS limits it to groups whose name
 contains one of the comma-separated words ("all" for every group of Lorium's).
 """
 import datetime
@@ -24,6 +24,7 @@ from common.log import logger
 
 WEBAPP = os.environ.get("LRMAGENT_DRIVE_WEBAPP_URL", "").strip()
 SECRET = os.environ.get("LRMAGENT_DRIVE_SECRET", "").strip()
+FOLDER = os.environ.get("LRMAGENT_DRIVE_FOLDER", "18ZtqKQ3WzE_OXoZsr3ZXnAfvulbb3zzC").strip()
 GROUPS = [g.strip().lower() for g in os.environ.get("LRMAGENT_DRIVE_GROUPS", "daily dose gg").split(",") if g.strip()]
 SLOTS = [int(h) for h in os.environ.get("LRMAGENT_REPORT_HOURS", "10,15,20").split(",") if h.strip().isdigit()]
 GATEWAY = os.environ.get("LRMAGENT_GATEWAY_URL", "http://whatsapp-gateway:8080").rstrip("/")
@@ -152,10 +153,25 @@ def file_name(start, group):
     return f"{start:%Y-%m-%d %H%M} - {safe}"
 
 
+def _signed_in():
+    try:
+        from agent import lrm_google
+        return lrm_google.drive_connected()
+    except Exception:
+        return False
+
+
+def ready():
+    return _signed_in() or bool(WEBAPP and SECRET)
+
+
 def drive_write(name, content, file_id="", post=None):
     payload = {"secret": SECRET, "action": "write", "name": name, "content": content, "fileId": file_id}
     if post is not None:
         return post(payload)
+    if _signed_in():
+        from agent import lrm_google
+        return {"ok": True, "fileId": lrm_google.drive_upload(name, content, FOLDER, file_id)}
     req = urllib.request.Request(WEBAPP, data=json.dumps(payload).encode(), method="POST",
                                  headers={"Content-Type": "application/json"})
     with urllib.request.urlopen(req, timeout=60) as r:  # Apps Script answers through a redirect, which urllib follows
@@ -230,6 +246,9 @@ def run_once(journal=None, write=None, model=None, now=None, state=None):
 
 def _loop():
     while True:
+        if not ready():
+            time.sleep(EVERY)
+            continue
         try:
             done = run_once()
             if done:
@@ -244,7 +263,7 @@ _started = False
 
 def start():
     global _started
-    if _started or not (WEBAPP and SECRET):
+    if _started:
         return
     _started = True
     threading.Thread(target=_loop, name="lrm-drive-notes", daemon=True).start()
