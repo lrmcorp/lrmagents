@@ -117,9 +117,22 @@ def same_words(a, b):
 _BRAND = {"daily", "dose", "dd"}
 
 
+# Short names the groups use for the branch names the system uses ("Daily Dose GG - ADM" vs "Daily Dose Green Garden").
+ALIASES = {"gg": "green garden", "sby": "surabaya", "mk": "muara karang", "ph": "permata hijau",
+           "pik": "pantai indah kapuk", "untar": "untar"}
+
+
+def _tokens(name):
+    words = norm(name).split()
+    out = []
+    for w in words:
+        out += ALIASES.get(w, w).split()
+    return set(out) - _BRAND
+
+
 def same_branch(a, b):
-    """Branch names compared without the brand words: "GG", "DD GG" and "Daily Dose GG" are one branch."""
-    x, y = set(norm(a).split()) - _BRAND, set(norm(b).split()) - _BRAND
+    """Branch names compared without the brand words: "GG", "DD GG", "Daily Dose GG" and "Daily Dose Green Garden" are one branch."""
+    x, y = _tokens(a), _tokens(b)
     if not x or not y:
         return norm(a) == norm(b) and bool(norm(a))
     return x <= y or y <= x
