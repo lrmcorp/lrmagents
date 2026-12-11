@@ -74,6 +74,18 @@ export async function decideApproval(code, decision, all = false) {
   return json(response);
 }
 
+// Lorium's Approval Queue: the owner's reply (op 'owner_reply'), or holding / resuming it when the model
+// fails / answers again. {status: 'success', message} | {status: 'ignored' | 'off'}.
+export async function approvalQueue(op, body = {}) {
+  const response = await fetch(`${BASE}/api/lrm/approvals`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${API_TOKEN}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ op, ...body }),
+    signal: AbortSignal.timeout(90_000),
+  });
+  return json(response);
+}
+
 // Text to an Ogg/Opus voice note, through LRMagent's text-to-speech. null when it is not set up.
 export async function speak(text) {
   const response = await fetch(`${BASE}/api/lrm/tts`, {

@@ -207,8 +207,9 @@ patch("agent/tools/__init__.py",
       "from agent.tools.vault_update.vault_update import VaultUpdate\n"
       "from agent.tools.site_login.site_login import SiteLogin\n"
       "from agent.tools.chat_monitor.chat_monitor import ChatMonitor\n"
-      "from agent.tools.team_memory.team_memory import TeamMemory\n", root=app)
-patch("agent/tools/__init__.py", "    'SubagentTool',\n", "    'SubagentTool',\n    'ModelSwitch',\n    'TranscribeAudio',\n    'AskTeammate',\n    'GoogleTool',\n    'WhatsAppTool',\n    'AskAgent',\n    'VaultUpdate',\n    'SiteLogin',\n    'ChatMonitor',\n    'TeamMemory',\n", root=app)
+      "from agent.tools.team_memory.team_memory import TeamMemory\n"
+      "from agent.tools.approval_queue.approval_queue import ApprovalQueue\n", root=app)
+patch("agent/tools/__init__.py", "    'SubagentTool',\n", "    'SubagentTool',\n    'ModelSwitch',\n    'TranscribeAudio',\n    'AskTeammate',\n    'GoogleTool',\n    'WhatsAppTool',\n    'AskAgent',\n    'VaultUpdate',\n    'SiteLogin',\n    'ChatMonitor',\n    'TeamMemory',\n    'ApprovalQueue',\n", root=app)
 # Scheduled messages from WhatsApp chats go back to WhatsApp through the
 # gateway (deploy/agent-tools/whatsapp_relay.py, installed as channel/lrm_whatsapp_relay.py).
 patch("agent/tools/scheduler/integration.py",
@@ -799,6 +800,12 @@ patch("web_channel.py", "from channel.web.api.lrm_runs import LrmRunsHandler  # 
       "from channel.web.api.lrm_shortcut import LrmShortcutHandler  # noqa: F401,E402\n")
 patch("web_channel.py", "    '/api/lrm/runs', 'LrmRunsHandler',\n",
       "    '/api/lrm/runs', 'LrmRunsHandler',\n    '/api/lrm/shortcut', 'LrmShortcutHandler',\n")
+# Approval Queue: Daily Dose requests audited by rule, the owner's OK from their own chat (agent/lrm_approvals.py).
+patch("web_channel.py", "from channel.web.api.lrm_shortcut import LrmShortcutHandler  # noqa: F401,E402\n",
+      "from channel.web.api.lrm_shortcut import LrmShortcutHandler  # noqa: F401,E402\n"
+      "from channel.web.api.lrm_approvals import LrmApprovalsHandler  # noqa: F401,E402\n")
+patch("web_channel.py", "    '/api/lrm/shortcut', 'LrmShortcutHandler',\n",
+      "    '/api/lrm/shortcut', 'LrmShortcutHandler',\n    '/api/lrm/approvals', 'LrmApprovalsHandler',\n")
 
 # Tasks page, run detail: a link to that run's tool calls and approvals (Activity page, ?run=).
 patch("static/js/views/tasks.js", '    fetch(`/api/scheduler/runs/detail?run_id=${encodeURIComponent(run.run_id)}`)\n', '    // LRMagent: the run\'s tool calls and approvals, on the Activity page.\n    document.getElementById(\'lrm-run-trace\')?.remove();\n    if (run.run_id) outEl.insertAdjacentHTML(\'afterend\', `<a id="lrm-run-trace" href="/assets/brand/activity.html?run=${encodeURIComponent(run.run_id)}" target="_blank" rel="noopener" class="inline-block mt-3 text-xs font-semibold underline">Tool calls and approvals of this run</a>`);\n    fetch(`/api/scheduler/runs/detail?run_id=${encodeURIComponent(run.run_id)}`)\n')

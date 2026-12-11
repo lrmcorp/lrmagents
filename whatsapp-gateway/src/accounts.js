@@ -13,11 +13,11 @@ import makeWASocket, {
   makeCacheableSignalKeyStore,
   useMultiFileAuthState,
 } from 'baileys';
-import { ask, decideApproval, speak } from './cowagent.js';
+import { approvalQueue, ask, decideApproval, speak } from './cowagent.js';
 import { notePrompt, relayPrompt } from './designated.js';
 import { GroupJournal } from './journal.js';
 import { MonitorLog } from './monitor.js';
-import { GroupHistory, PairingBook, RateLimiter, approvalReply, bareJid, batchable, buildMentionPayload, chunks, decide, deliveryKey, digits, extractLocalFiles, isOwnChat, isSelfChat, mediaKind, mentionsIn, messageText, normalizeSettings, phoneOf, senderPhone, toWhatsApp } from './policy.js';
+import { GroupHistory, PairingBook, RateLimiter, approvalQueueReply, approvalReply, bareJid, batchable, buildMentionPayload, chunks, decide, deliveryKey, digits, extractLocalFiles, isOwnChat, isSelfChat, mediaKind, mentionsIn, messageText, normalizeSettings, phoneOf, senderPhone, toWhatsApp } from './policy.js';
 
 const DATA_DIR = process.env.DATA_DIR || '/data';
 export const journal = new GroupJournal(path.join(DATA_DIR, 'journal'));
@@ -97,6 +97,9 @@ let directory = null;
 let relayHook = null;
 export function useDesignated(d) { directory = d; }
 export const LORIUM = process.env.LORIUM_AGENT || 'default';
+let queueCall = approvalQueue;
+export function useApprovalQueue(fn) { queueCall = fn; }
+let approvalsHeld = false;
 
 class Account {
   constructor(agentId) {
@@ -355,6 +358,13 @@ class Account {
     return Boolean(phone) && this.settings.ownerNumbers.includes(phone);
   }
 
+  // Only Lorium's number, only the owner's own private chat, never a group or another number.
+  approvalQueueText(sock, msg, fromOwner) {
+    if (this.agentId !== LORIUM || !fromOwner || !msg.message || msg.batched || msg.approvalChecked) return false;
+    if ((msg.key?.remoteJid || '').endsWith('@g.us') || this.sentIds.has(msg.key?.id) || this.seen.has(msg.key?.id)) return false;
+    return approvalQueueReply(messageText(msg.message));
+  }
+
   enqueue(sock, msg) {
     const chat = msg.key?.remoteJid || '';
     if (chat.endsWith('@lid') && !msg.key?.fromMe) {
@@ -364,6 +374,18 @@ class Account {
     if (ownerHook && msg.message && !msg.batched && !msg.approvalChecked && !this.sentIds.has(msg.key?.id)
         && (isSelfChat(msg.key, [sock.user?.id, sock.user?.lid]) || (!msg.key?.fromMe && this.isOwner(chat, sock)))) {
       Promise.resolve().then(() => ownerHook(this.agentId)).catch((e) => log.warn({ err: e.message }, 'owner hook failed'));
+    }
+    const fromOwner = isSelfChat(msg.key, [sock.user?.id, sock.user?.lid]) || (!msg.key?.fromMe && this.isOwner(chat, sock));
+    if (this.approvalQueueText(sock, msg, fromOwner)) {
+      // Lorium's Approval Queue: the owner's OK / TOLAK / TANYA, decided by LRMagent's rules, never by the model.
+      queueCall('owner_reply', { text: messageText(msg.message) })
+        .then((r) => {
+          if (r?.status !== 'success' || !r.message) return this.enqueue(sock, Object.assign(msg, { approvalChecked: true }));
+          this.seen.add(msg.key.id);
+          return this.send(sock, chat, r.message);
+        })
+        .catch((e) => { log.error({ err: e.message }, 'approval queue reply failed'); this.enqueue(sock, Object.assign(msg, { approvalChecked: true })); });
+      return;
     }
     // Several quick texts in a row become one request, so the agent answers the whole thought.
     if (this.settings.batchMs && !msg.batched && !msg.approvalChecked && msg.message && !this.sentIds.has(msg.key?.id) && batchable(msg.message)
@@ -378,7 +400,6 @@ class Account {
     // Media or anything else first sends the waiting texts, in order.
     if (!msg.batched && this.batches.has(chat)) this.flushBatch(sock, chat);
     // An approval answer must not wait behind the very task that is waiting for it.
-    const fromOwner = isSelfChat(msg.key, [sock.user?.id, sock.user?.lid]) || (!msg.key?.fromMe && this.isOwner(chat, sock));
     const reply = msg.message && fromOwner && !this.sentIds.has(msg.key.id)
       ? approvalReply(messageText(msg.message)) : null;
     if (reply && !this.seen.has(msg.key.id) && !msg.approvalChecked) {
@@ -484,6 +505,10 @@ class Account {
       }
       const reply = await ask({ agentId: this.agentId, conversationId: `whatsapp:${this.agentId}:${chat}`, text: prompt });
       clearInterval(typing);
+      if (this.agentId === LORIUM && approvalsHeld) {
+        approvalsHeld = false;
+        queueCall('resume').catch(() => {});
+      }
       await this.send(sock, chat, reply, msg);
       if (groupTrusted && this.agentId === LORIUM) journal.add(chat, { kind: 'reply', who: 'Lorium', text: reply }).catch(() => {});
       unreact();
@@ -494,6 +519,11 @@ class Account {
       log.error({ agent: this.agentId, err: error.message }, 'agent call failed');
       const reason = error.reason || (error.name === 'TimeoutError' ? 'The agent took too long to answer and the request was stopped.' : '');
       const own = this.isOwner(chat, sock);
+      // Lorium's model is down (credit, key, timeout): the Approval Queue holds and tells the owner once.
+      if (this.agentId === LORIUM && reason && !approvalsHeld) {
+        approvalsHeld = true;
+        queueCall('hold', { reason }).catch(() => {});
+      }
       // The owner sees why; contacts get the polite line and the owner is told (at most every 30 minutes).
       await this.send(sock, chat, own && reason ? `⚠️ ${reason}` : ERROR_REPLY, msg);
       if (!own && reason && sock.user?.id && Date.now() - (this.lastFailureNotice || 0) > 30 * 60_000) {

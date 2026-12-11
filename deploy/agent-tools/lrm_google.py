@@ -249,6 +249,28 @@ def drive_upload(name, content, folder_id, file_id=""):
         raise GoogleError(message or f"Google Drive answered {e.code}")
 
 
+def drive_folder(parent_id, name):
+    """The id of the folder `name` inside parent_id, created when it is not there yet."""
+    token = _access_token("drive")
+    headers = {"Authorization": f"Bearer {token}", "Content-Type": "application/json"}
+    quoted = name.replace("\\", "\\\\").replace("'", "\\'")
+    query = urllib.parse.urlencode({
+        "q": f"name = '{quoted}' and mimeType = 'application/vnd.google-apps.folder' and '{parent_id}' in parents and trashed = false",
+        "fields": "files(id)", "supportsAllDrives": "true", "includeItemsFromAllDrives": "true"})
+    try:
+        with urllib.request.urlopen(urllib.request.Request(f"https://www.googleapis.com/drive/v3/files?{query}", headers=headers), timeout=30) as r:
+            found = json.loads(r.read() or b"{}").get("files") or []
+        if found:
+            return found[0]["id"]
+        body = json.dumps({"name": name, "mimeType": "application/vnd.google-apps.folder", "parents": [parent_id]}).encode()
+        req = urllib.request.Request("https://www.googleapis.com/drive/v3/files?supportsAllDrives=true&fields=id", data=body,
+                                     method="POST", headers=headers)
+        with urllib.request.urlopen(req, timeout=30) as r:
+            return json.loads(r.read())["id"]
+    except urllib.error.HTTPError as e:
+        raise GoogleError(f"Google Drive answered {e.code} for the {name} folder")
+
+
 def _api(method, url, body=None, params=None):
     if params:
         url += "?" + urllib.parse.urlencode(params, doseq=True)

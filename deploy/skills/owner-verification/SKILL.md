@@ -5,6 +5,10 @@ description: Check a branch admin's request the way the owner would before it is
 
 # Owner verification (Lorium checks like the owner, asks the owner, then makes the change)
 
+**Superseded for Daily Dose cancellations and reschedules in the Approval Queue pilot groups** ("Daily Dose
+SBY - ADM", "Daily Dose GG - ADM"): use the `approval-queue` skill and the `approval_queue` tool there. This
+skill still covers every other branch and request kind.
+
 **How every message in a case reads (owner's SOP, no exceptions)**: to the point, in short points only, at most
 the length of one short paragraph. This holds for clarification questions to the admin, results, audits and the
 owner's recommendation. No greeting lines, no explanations of the process, no repeating what the other side

@@ -432,6 +432,14 @@ export function approvalReply(text) {
   return { decision: YES.test(m[1]) ? 'approve' : 'deny', code: m[2] ? m[2].toUpperCase() : '' };
 }
 
+// The owner's answer to Lorium's Approval Queue: "OK semua", "OK A12 A13", "TOLAK A14 alasan",
+// "TANYA A14 pertanyaan". Starts with OK/TOLAK/TANYA and names a code (or OK semua); LRMagent
+// parses the rest and asks back when it is unclear. "tolak semua" stays the vault's "no all".
+export function approvalQueueReply(text) {
+  const t = String(text ?? '').trim();
+  return /^(ok|oke|tolak|tanya)\b/i.test(t) && (/\bA\d{1,4}\b/i.test(t) || /^(ok|oke)\s+semua\b/i.test(t));
+}
+
 // Plain text only (no media): messages that may be joined with the next few when
 // someone sends their request in pieces.
 export function batchable(message) {
