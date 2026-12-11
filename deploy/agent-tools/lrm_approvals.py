@@ -590,16 +590,21 @@ def parse_reply(text):
 
 def _http(method, url, body=None, headers=None, timeout=30):
     data = json.dumps(body).encode() if body is not None else None
-    req = urllib.request.Request(url, data=data, method=method, headers={"Content-Type": "application/json", **(headers or {})})
+    # Cloudflare in front of the business sites refuses Python's default User-Agent with a 403.
+    req = urllib.request.Request(url, data=data, method=method, headers={"Content-Type": "application/json", "Accept": "application/json",
+                                                                        "User-Agent": "LRMagent-Lorium/1.0", **(headers or {})})
     try:
         with urllib.request.urlopen(req, timeout=timeout) as r:
             raw = r.read()
             return json.loads(raw) if raw else {}
     except urllib.error.HTTPError as e:
+        raw = e.read() or b"{}"
         try:
-            detail = json.loads(e.read() or b"{}")
+            detail = json.loads(raw)
         except ValueError:
-            detail = {}
+            # Not the API's JSON (a proxy or firewall page): keep a short, plain hint of what answered.
+            hint = re.sub(r"<[^>]+>|\s+", " ", raw[:400].decode(errors="replace")).strip()[:80]
+            detail = {"message": f"HTTP {e.code} dari {('Cloudflare' if 'cloudflare' in hint.lower() else 'server')}: {hint}"}
         err = detail.get("error") if isinstance(detail, dict) else None
         # Daily Dose answers {error: {code, message, details}}; its message is generic, the code is not.
         message = (err.get("code") or err.get("message")) if isinstance(err, dict) else (err or (detail.get("message") if isinstance(detail, dict) else None))
