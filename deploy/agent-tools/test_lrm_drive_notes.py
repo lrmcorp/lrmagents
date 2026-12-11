@@ -1,0 +1,84 @@
+"""Standalone tests for lrm_drive_notes (python3 test_lrm_drive_notes.py)."""
+import datetime
+import os
+import sys
+import types
+
+
+def _mod(name):
+    m = types.ModuleType(name)
+    sys.modules[name] = m
+    return m
+
+
+_mod("common")
+_mod("common.log").logger = types.SimpleNamespace(info=lambda *a, **k: None, warning=lambda *a, **k: None)
+_mod("config").conf = lambda: {"deepseek_api_key": "sk-test"}
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import lrm_drive_notes as n  # noqa: E402
+
+FAILS = []
+
+
+def check(name, ok):
+    print(("ok   " if ok else "FAIL ") + name)
+    if not ok:
+        FAILS.append(name)
+
+
+WIB = n.WIB
+day = datetime.datetime(2026, 12, 12, tzinfo=WIB)
+ms = lambda h, m: int(day.replace(hour=h, minute=m).timestamp() * 1000)  # noqa: E731
+group = {"jid": "1@g.us", "name": "Daily Dose GG - ADM", "entries": [
+    {"at": ms(9, 30), "kind": "member", "who": "Sinta", "text": "pagi"},
+    {"at": ms(10, 0), "kind": "report", "who": "Lorium", "text": "Laporan 10:00 bagian 1"},
+    {"at": ms(10, 1), "kind": "report", "who": "Lorium", "text": "bagian 2"},
+    {"at": ms(10, 12), "kind": "member", "who": "Sinta", "text": "Komplain AC sudah diperbaiki"},
+    {"at": ms(10, 20), "kind": "reply", "who": "Lorium", "text": "Oke, kirim foto AC"},
+    {"at": ms(12, 0), "kind": "report", "who": "Lorium", "text": "pesan biasa di luar jam laporan"},
+]}
+
+cs = n.cases(group)
+check("one report per slot, parts joined", len(cs) == 1 and cs[0][0]["text"] == "Laporan 10:00 bagian 1\nbagian 2")
+check("only messages after the report", [e["text"] for e in cs[0][2]] == ["Komplain AC sudah diperbaiki", "Oke, kirim foto AC"])
+check("file name", n.file_name(cs[0][1], "Daily Dose GG - ADM") == "2026-12-12 1000 - Daily Dose GG - ADM")
+check("pilot filter", n.wanted("Daily Dose GG - ADM") and not n.wanted("Daily Dose PIK - ADM"))
+check("scrub phone and secrets", n.scrub("hubungi +62 812-3456-7890, password: rahasia123, key abcDEF1234567890ghijklMNOPqr")
+      == "hubungi [nomor], password: [disembunyikan], key [disembunyikan]")
+
+writes, prompts = [], []
+
+
+def write(payload):
+    writes.append(payload)
+    return {"ok": True, "fileId": "F1"}
+
+
+def model(body):
+    prompts.append(body["messages"][0]["content"])
+    return {"choices": [{"message": {"content": "Grup: Daily Dose GG - ADM\nAnalisa Lorium: minta bukti, hubungi 08123456789"}}]}
+
+
+state = {}
+now = ms(10, 25) / 1000
+check("written once Lorium has answered", n.run_once([group], write, model, now, state) == ["2026-12-12 1000 - Daily Dose GG - ADM"])
+check("no phone number reaches Drive", "[nomor]" in writes[-1]["content"] and "0812" not in writes[-1]["content"])
+check("prompt carries the report and replies", "bagian 2" in prompts[-1] and "[10:12] Sinta" in prompts[-1])
+check("nothing new, nothing written", n.run_once([group], write, model, now + 300, state) == [] and len(writes) == 1)
+group["entries"].append({"at": ms(10, 40), "kind": "member", "who": "Sinta", "text": "Foto terlampir"})
+n.run_once([group], write, model, now + 900, state)
+check("a later reply extends the same file", writes[-1]["fileId"] == "F1" and "--- Tambahan 10:40 WIB ---" in writes[-1]["content"]
+      and writes[-1]["content"].startswith("Grup: Daily Dose GG - ADM"))
+
+quiet = {"jid": "2@g.us", "name": "Daily Dose GG Internal", "entries": [{"at": ms(15, 0), "kind": "report", "who": "Lorium", "text": "Laporan 15:00"}]}
+check("no reply yet: waits until 20 minutes", n.run_once([quiet], write, model, ms(15, 10) / 1000, {}) == [])
+check("written by report + 30 min even without replies", n.run_once([quiet], write, model, ms(15, 25) / 1000, {}) == ["2026-12-12 1500 - Daily Dose GG Internal"])
+
+
+def broken(body):
+    raise TimeoutError("timed out")
+
+
+check("a failed analysis is one plain line", n.compose("G", cs[0][0], cs[0][1], [], post=broken) == "Analisa gagal: model tidak menjawab tepat waktu")
+print("FAILED" if FAILS else "ALL PASSED")
+sys.exit(1 if FAILS else 0)

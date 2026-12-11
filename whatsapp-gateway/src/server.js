@@ -5,7 +5,7 @@ import fs from 'node:fs/promises';
 import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { Accounts, LORIUM, onOwnerMessage, useDesignated } from './accounts.js';
+import { Accounts, LORIUM, journal, onOwnerMessage, useDesignated } from './accounts.js';
 import { Designated } from './designated.js';
 import { Safe, normalizePhone } from './safe.js';
 import crypto from 'node:crypto';
@@ -215,6 +215,12 @@ async function route(req, res) {
     } catch (error) {
       return send(res, error.status || 500, { error: error.message });
     }
+  }
+  // Lorium's group journal (reports, members' messages, answers) for the Drive notes.
+  if (url.pathname === '/whatsapp/internal/journal') {
+    if (!internalCaller(req)) return send(res, 403, { error: 'internal endpoint' });
+    const hours = Math.min(72, Math.max(1, Number(url.searchParams.get('hours') || 36)));
+    return send(res, 200, { groups: await journal.read(Date.now() - hours * 3600_000) });
   }
   // A branch number's monitor report, for its agent's chat_monitor tool.
   if (url.pathname === '/whatsapp/internal/monitor') {

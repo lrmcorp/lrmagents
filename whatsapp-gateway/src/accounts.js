@@ -15,10 +15,12 @@ import makeWASocket, {
 } from 'baileys';
 import { ask, decideApproval, speak } from './cowagent.js';
 import { notePrompt, relayPrompt } from './designated.js';
+import { GroupJournal } from './journal.js';
 import { MonitorLog } from './monitor.js';
 import { GroupHistory, PairingBook, RateLimiter, approvalReply, bareJid, batchable, buildMentionPayload, chunks, decide, deliveryKey, digits, extractLocalFiles, isOwnChat, isSelfChat, mediaKind, mentionsIn, messageText, normalizeSettings, phoneOf, senderPhone, toWhatsApp } from './policy.js';
 
 const DATA_DIR = process.env.DATA_DIR || '/data';
+export const journal = new GroupJournal(path.join(DATA_DIR, 'journal'));
 // Shared with the agent container (read-only there) so its vision and
 // transcribe_audio tools can open what people send.
 const MEDIA_DIR = process.env.MEDIA_DIR || '/media/whatsapp';
@@ -418,6 +420,13 @@ class Account {
     const settings = fromPhone && directory?.mayReply(fromPhone, this.agentId) && !this.settings.allowFrom.includes(fromPhone)
       ? { ...this.settings, allowFrom: [...this.settings.allowFrom, fromPhone] } : this.settings;
     const groupTrusted = chat.endsWith('@g.us') && Boolean(directory?.groupAllows(chat, this.agentId));
+    // Lorium's groups: every member message is noted for the Drive notes (Lorium's behaviour is unchanged).
+    if (groupTrusted && this.agentId === LORIUM && !msg.key.fromMe) {
+      const kind = mediaKind(msg.message);
+      const said = messageText(msg.message) || (kind ? `[${kind === 'image' ? 'foto' : kind === 'audio' ? 'voice note' : 'file'}]` : '');
+      if (!journal.names.has(chat)) sock.groupMetadata(chat).then((m) => journal.name(chat, m?.subject)).catch(() => {});
+      journal.add(chat, { id: msg.key.id, kind: 'member', who: msg.pushName || 'Anggota', text: said }).catch(() => {});
+    }
     const verdict = decide({ key: msg.key, message: msg.message, settings, myJids, selfChat, groupTrusted });
 
     if (verdict.action === 'ignore') {
@@ -476,6 +485,7 @@ class Account {
       const reply = await ask({ agentId: this.agentId, conversationId: `whatsapp:${this.agentId}:${chat}`, text: prompt });
       clearInterval(typing);
       await this.send(sock, chat, reply, msg);
+      if (groupTrusted && this.agentId === LORIUM) journal.add(chat, { kind: 'reply', who: 'Lorium', text: reply }).catch(() => {});
       unreact();
       if (verdict.media === 'audio' && this.settings.voiceReplies) await this.sendVoice(sock, chat, reply);
     } catch (error) {
@@ -804,6 +814,10 @@ export class Accounts {
     try {
       const messageId = await account.send(account.sock, chat, tag ? tag.text : text, undefined, tag?.mentions);
       if (designated) await directory.sent(phone, agentId, text);
+      if (chat.endsWith('@g.us') && (agentId === LORIUM || asAgent === LORIUM)) {
+        if (!journal.names.has(chat)) this.groupMeta(account, chat).then((m) => journal.name(chat, m?.subject)).catch(() => {});
+        journal.add(chat, { kind: 'report', who: 'Lorium', text }).catch(() => {});
+      }
       return { messageId, mentioned: tag?.mentioned || [], skipped: tag?.skipped || [] };
     } catch (error) {
       // Nothing went out yet: let the scheduler retry. A partial send is not retried.

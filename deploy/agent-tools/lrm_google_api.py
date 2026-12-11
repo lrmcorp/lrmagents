@@ -113,6 +113,8 @@ class LrmGoogleCallbackHandler:
 try:
     from agent import lrm_google as _g
     _g.start_scheduler()
+    from agent import lrm_drive_notes as _notes
+    _notes.start()
 except Exception as _e:  # never stop the console from starting
     logger.warning(f"[MorningBrief] scheduler not started: {_e}")
 
