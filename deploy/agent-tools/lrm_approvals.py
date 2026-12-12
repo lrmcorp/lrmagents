@@ -72,7 +72,7 @@ CANCEL_LIMIT = 12 * HOUR      # a member may cancel up to 12 hours before class
 URGENT = 12 * HOUR            # a class closer than this goes to the owner at once, not at the next wave
 ADMIN_WAIT = 2 * HOUR         # no admin answer by then -> "Butuh keputusan"
 REMIND_BEFORE = 3 * HOUR      # one reminder to the owner this long before class
-CLAUDE_EVERY = 300            # how often the Claude folder is listed
+CLAUDE_EVERY = int(os.environ.get("LRMAGENT_CLAUDE_EVERY", "120") or 120)  # how often the Claude folder is listed (2 min: no Apps Script needed)
 CLAUDE_WAIT = 70 * 60         # longest a case waits for Claude's review before the digest takes it anyway
 QUESTION_MAX = 1500           # Claude's admin question is cut to this many characters
 # 30-day pattern thresholds
