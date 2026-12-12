@@ -54,6 +54,7 @@ const CLAUDE_KEYS = {
 };
 const CLAUDE_MULTI = ['findings', 'tanya', 'info'];
 const CLAUDE_EMPTY = /^[\s\-.()]*(kosong|tidak ada|tdk ada|none|n\/?a|nihil)?[\s\-.()]*$/i;
+var RUN_EVERY_MINUTES = 2;  // the trigger fires every minute (Apps Script has no 2-minute option); work is done every 2
 const MAX_ATTEMPTS = 5;
 const OVERLAP_MS = 2 * 60 * 1000;      // re-list a little before the last run: Drive search can lag
 const KEEP_MS = 45 * 24 * 3600 * 1000;  // forget files not touched for 45 days
@@ -61,6 +62,7 @@ const FILE_PREFIX = 'claude:';          // script property per file: {m: sent ve
 
 function install() {
   uninstall();
+  // Apps Script offers 1, 5, 10, 15 or 30 minutes; the handler skips odd minutes, so it works every 2.
   ScriptApp.newTrigger(CLAUDE_HANDLER).timeBased().everyMinutes(1).create();
   const props = PropertiesService.getScriptProperties();
   if (!props.getProperty('lastCheck')) props.setProperty('lastCheck', String(Date.now()));
@@ -111,6 +113,7 @@ function readClaudeText(file) {
 
 // The trigger: one folder search per run, then only the changed files (and earlier failures) are read.
 function checkClaudeFiles() {
+  if (RUN_EVERY_MINUTES > 1 && new Date().getMinutes() % RUN_EVERY_MINUTES) return;  // keeps daily trigger time well under 90 minutes
   const lock = LockService.getScriptLock();
   if (!lock.tryLock(1000)) return;  // the previous run is still going
   try {

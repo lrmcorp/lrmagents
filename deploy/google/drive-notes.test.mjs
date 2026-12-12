@@ -52,6 +52,7 @@ function sandbox() {
   };
   vm.createContext(ctx);
   vm.runInContext(SOURCE, ctx);
+  vm.runInContext('RUN_EVERY_MINUTES = 1;', ctx);  // the 2-minute pacing follows the wall clock; tests run every call
   const claude = (id, name, text, modified) => files.set(id, { id, name, text, modified });
   return { ctx, props, files, posts, mails, queries, triggers, reply, claude };
 }
@@ -153,4 +154,11 @@ test('install is idempotent and uninstall removes the trigger', () => {
   assert.ok(s.props.get('lastCheck'));
   s.ctx.uninstall();
   assert.equal(s.triggers.length, 0);
+});
+
+
+test('the work runs on even minutes only (every 2 minutes)', () => {
+  const src = SOURCE;
+  assert.match(src, /var RUN_EVERY_MINUTES = 2;/);
+  assert.match(src, /new Date\(\)\.getMinutes\(\) % RUN_EVERY_MINUTES/);
 });

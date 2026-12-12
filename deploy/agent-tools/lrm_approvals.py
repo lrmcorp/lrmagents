@@ -1180,6 +1180,21 @@ def admin_mention(case, jid):
     return numbers.pop() if len(numbers) == 1 else None
 
 
+# Test mode (APPROVAL_TEST_MODE=true): Claude's group messages go to the owner instead, marked with the group
+# they were meant for, untagged, and are not counted as sent: once it is off they go to the group, unless
+# LRMAGENT_APPROVAL_SKIP_TEST_RESEND=true drops the ones already shown in test mode.
+_on = lambda name: os.environ.get(name, "").strip().lower() in ("1", "true", "yes", "on")  # noqa: E731
+TEST_MODE = _on("APPROVAL_TEST_MODE") or _on("LRMAGENT_APPROVAL_TEST_MODE")
+SKIP_TEST_RESEND = _on("LRMAGENT_APPROVAL_SKIP_TEST_RESEND")
+
+
+def _group_title(jid, groups=None):
+    for g in groups if groups is not None else gateway_groups():
+        if g.get("jid") == jid:
+            return g.get("name") or jid
+    return jid
+
+
 # PERTANYAAN_ADMIN_WA waits for the admin's answer; INFO_KE_GRUP_WA is a note that changes nothing.
 _TO_GROUP = {"question": ("claudeAsked", "Pertanyaan Claude", "pertanyaan Claude"),
              "info": ("claudeInfo", "Info Claude", "info Claude")}
@@ -1218,6 +1233,19 @@ def claude_to_group(state, case, now, groups=None, field="question"):
         _log(case, now, f"{label} v{c.get('version')} tidak dikirim: grup admin cabang tidak ditemukan")
         return False, "branch admin group not found"
     message = text if re.search(rf"(?i)\b{code}\b", text) else f"{code}: {text}"
+    tests = case.setdefault("testSent", [])
+    shown = any(t.get("field") == field and t.get("forVersion") == c["forVersion"] for t in tests)
+    if TEST_MODE:
+        if shown:
+            return False, "already shown to the owner in test mode"
+        send_owner(f"[TES - seharusnya ke grup {_group_title(jid, groups)}]\n{message}")
+        tests.append({"field": field, "forVersion": c["forVersion"], "at": now})
+        _log(case, now, f"TES: {label} v{c.get('version')} (Versi {c['forVersion']}) dikirim ke owner, belum ke grup")
+        return False, "test mode: sent to the owner"
+    if shown and SKIP_TEST_RESEND:
+        done.append({**record, "skipped": "sudah dilihat owner di mode tes, tidak dikirim ulang"})
+        _log(case, now, f"{label} v{c.get('version')} tidak dikirim ke grup: sudah dilihat di mode tes")
+        return False, "shown in test mode; resend skipped"
     tag = admin_mention(case, jid)
     send_group(jid, message, [tag] if tag else None)
     done.append({**record, "text": text})
