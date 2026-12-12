@@ -70,5 +70,25 @@ other = new_case()
 other["testSent"] = [{"field": "question", "forVersion": "ab12cd34", "at": 1}]
 q.claude_to_group({}, other, 3000, GROUPS, "question")
 check("owner said no resend: skipped and noted", sent["group"] == [] and other["claudeAsked"][-1].get("skipped"))
+
+# Long texts from Claude are shortened before they reach a group; facts never change.
+q, sent = load(test=False)
+long_ = ('A8 Jhason Limman Kurniawan\nPaket 3 bulan sampai 7 Feb 2027. Alasan pengajuan "+2 minggu", tapi tanggal yang diajukan '
+         '21 Mar 2027 (+6 minggu). Kalau +2 minggu seharusnya 21 Feb 2027.\n1. Yang benar +2 minggu atau +6 minggu?\n'
+         '2. Bonus ini dari promo apa?\n3. Perjanjian dan data wajah Jhason belum diisi di sistem, mohon dilengkapi saat member datang.')
+short = ("A8 Jhason Limman Kurniawan, paket 3 bulan s/d 7 Feb 2027\n1. Alasan +2 minggu, diajukan 21 Mar 2027 (+6 minggu). "
+         "Yang benar?\n2. Bonusnya dari promo apa?\n3. Perjanjian dan data wajah belum diisi, mohon dilengkapi.")
+reply = lambda text: (lambda body: {"choices": [{"message": {"content": text}}]})  # noqa: E731
+check("long text shortened", q.shorten_for_group(long_, reply(short)) == (short, True))
+check("a new number keeps the original", q.shorten_for_group(long_, reply(short.replace("2027 (+6", "2028 (+6"))) == (long_, False))
+check("short text untouched", q.shorten_for_group("A1: Mohon konfirmasi jamnya?", reply(short)) == ("A1: Mohon konfirmasi jamnya?", False))
+
+
+def boom(body):
+    raise OSError("down")
+
+
+check("model down keeps the original", q.shorten_for_group(long_, boom) == (long_, False))
+
 print("FAILED" if FAILS else "ALL PASSED")
 sys.exit(1 if FAILS else 0)

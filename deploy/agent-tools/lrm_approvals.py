@@ -903,6 +903,10 @@ def drive_text(case):
     who = {"owner": "Owner", "claude": "Claude"}
     out += [f"- {who.get(q.get('from'), 'Lorium')}: {q['q']}\n  Admin: {q.get('a') or '(belum dijawab)'}" for q in case.get("qa") or []] or ["-"]
     d = case.get("decision") or {}
+    originals = case.get("claudeOriginals") or []
+    if originals:
+        out += ["", "PESAN ASLI CLAUDE (diringkas sebelum dikirim ke grup)"]
+        out += [f"- Versi {o.get('forVersion')}: {o.get('text')}" for o in originals]
     out += ["", "KEPUTUSAN OWNER", f"{d.get('action')} oleh {OWNER_NAME}, {d.get('at')}" + (f": {d['reason']}" if d.get("reason") else "") if d else "-"]
     x = case.get("execution") or {}
     out += ["", "HASIL EKSEKUSI", f"{x.get('result')} ({x.get('at')})" if x else "-", "", "RIWAYAT", *case.get("log", [])]
@@ -1188,6 +1192,46 @@ TEST_MODE = _on("APPROVAL_TEST_MODE") or _on("LRMAGENT_APPROVAL_TEST_MODE")
 SKIP_TEST_RESEND = _on("LRMAGENT_APPROVAL_SKIP_TEST_RESEND")
 
 
+GROUP_TEXT_MAX = int(os.environ.get("LRMAGENT_GROUP_TEXT_MAX", "250") or 250)
+_SHORTEN = """Ringkas pesan WhatsApp untuk admin cabang ini. Aturan:
+- Baris 1: kode dan nama member, jenis request dan data kunci (paket, tanggal) dalam satu baris.
+- Lalu poin bernomor, maksimal 3, satu kalimat per poin, satu pertanyaan atau permintaan per poin.
+- Pakai hanya angka, tanggal dan nama yang ada di pesan asli; jangan menambah fakta.
+- Tanpa salam, tanpa penutup, tanpa emoji, tanpa tanda pisah panjang, maksimal {limit} karakter.
+Tulis hanya pesannya.
+
+PESAN ASLI:
+{text}"""
+
+
+def shorten_for_group(text, post=None):
+    """(text to send, shortened?): a text over GROUP_TEXT_MAX is rewritten short by the model; any new
+    number, a longer result or a failure keeps the original, so facts never change on the way."""
+    if len(text) <= GROUP_TEXT_MAX:
+        return text, False
+    body = {"model": os.environ.get("LRMAGENT_VOICE_FAST_MODEL", "deepseek-flash"), "max_tokens": 400, "temperature": 0.1,
+            "messages": [{"role": "user", "content": _SHORTEN.format(limit=GROUP_TEXT_MAX, text=text)}]}
+    try:
+        if post is None:
+            from config import conf
+            key = conf().get("deepseek_api_key")
+            if not key:
+                return text, False
+            base = (conf().get("deepseek_api_base") or "https://api.deepseek.com/v1").rstrip("/")
+            reply = _http("POST", base + "/chat/completions", body, {"Authorization": f"Bearer {key}"}, timeout=60)
+        else:
+            reply = post(body)
+        short = str(reply["choices"][0]["message"].get("content") or "").strip()
+    except Exception:  # noqa: BLE001 - the original goes out instead
+        return text, False
+    short = re.sub(r"```[a-z]*\n?|```", "", short).replace("**", "").replace("\u2014", ",").strip()
+    if not short or len(short) > GROUP_TEXT_MAX * 1.3 or len(short) >= len(text):
+        return text, False
+    if set(re.findall(r"\d+", short)) - set(re.findall(r"\d+", text)):
+        return text, False  # a number that was not in the original: never send it
+    return short, True
+
+
 def _group_title(jid, groups=None):
     for g in groups if groups is not None else gateway_groups():
         if g.get("jid") == jid:
@@ -1232,7 +1276,11 @@ def claude_to_group(state, case, now, groups=None, field="question"):
         done.append({**record, "skipped": "grup admin tidak ditemukan"})
         _log(case, now, f"{label} v{c.get('version')} tidak dikirim: grup admin cabang tidak ditemukan")
         return False, "branch admin group not found"
-    message = text if re.search(rf"(?i)\b{code}\b", text) else f"{code}: {text}"
+    short, did = shorten_for_group(text)
+    if did:
+        case.setdefault("claudeOriginals", []).append({"field": field, "forVersion": c["forVersion"], "text": text, "at": now})
+        _log(case, now, f"{label} v{c.get('version')} diringkas dari {len(text)} ke {len(short)} karakter (asli di PESAN ASLI CLAUDE)")
+    message = short if re.search(rf"(?i)\b{code}\b", short) else f"{code}: {short}"
     tests = case.setdefault("testSent", [])
     shown = any(t.get("field") == field and t.get("forVersion") == c["forVersion"] for t in tests)
     if TEST_MODE:
