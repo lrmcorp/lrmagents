@@ -81,5 +81,41 @@ def broken(body):
 
 
 check("a failed analysis is one plain line", n.compose("G", cs[0][0], cs[0][1], [], post=broken) == "Analisa gagal: model tidak menjawab tepat waktu")
+
+# An empty answer (thinking used the budget) moves to the fallback model; the owner hears of a failure.
+tried = []
+
+
+def empty_then_ok(body):
+    tried.append(body["model"])
+    if len(tried) == 1:
+        return {"choices": [{"message": {"content": ""}, "finish_reason": "length"}]}
+    return {"choices": [{"message": {"content": "Grup: X"}, "finish_reason": "stop"}]}
+
+
+check("empty answer -> fallback model", n.compose("G", cs[0][0], cs[0][1], [], post=empty_then_ok) == "Grup: X"
+      and tried == [n.MODEL, n.FALLBACKS[0]] and n.MAX_TOKENS >= 4000)
+told = []
+n._tell_owner = lambda text: told.append(text)
+check("all models empty -> one line and the owner told", n.compose("G", cs[0][0], cs[0][1], [], post=lambda b: {"choices": [{"message": {"content": ""}, "finish_reason": "length"}]})
+      .startswith("Analisa gagal: jawaban model kosong") and told and "G" in told[0])
+
+# A file that failed is analysed again and rewritten on a later round.
+st = {}
+fail_once = {"n": 0}
+
+
+def flaky(body):
+    fail_once["n"] += 1
+    return {"choices": [{"message": {"content": "" if fail_once["n"] <= 2 else "Grup: Daily Dose GG - ADM\nAnalisa Lorium: ok"}}]}
+
+
+g2 = {"jid": "9@g.us", "name": "Daily Dose GG - ADM", "entries": [{"at": ms(20, 0), "kind": "report", "who": "Lorium", "text": "Laporan 20:00"}]}
+writes.clear()
+n.run_once([g2], write, flaky, ms(20, 25) / 1000, st)
+first = writes[-1]["content"]
+n.run_once([g2], write, flaky, ms(20, 30) / 1000, st)
+check("failed analysis retried and rewritten", first.startswith("Analisa gagal") and writes[-1]["content"].startswith("Grup:") and len(writes) == 2)
+
 print("FAILED" if FAILS else "ALL PASSED")
 sys.exit(1 if FAILS else 0)

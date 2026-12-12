@@ -17,6 +17,7 @@ import os
 import re
 import threading
 import time
+import urllib.error
 import urllib.request
 from pathlib import Path
 
@@ -28,7 +29,10 @@ FOLDER = os.environ.get("LRMAGENT_DRIVE_FOLDER", "18ZtqKQ3WzE_OXoZsr3ZXnAfvulbb3
 GROUPS = [g.strip().lower() for g in os.environ.get("LRMAGENT_DRIVE_GROUPS", "all").split(",") if g.strip()]
 SLOTS = [int(h) for h in os.environ.get("LRMAGENT_REPORT_HOURS", "10,15,20").split(",") if h.strip().isdigit()]
 GATEWAY = os.environ.get("LRMAGENT_GATEWAY_URL", "http://whatsapp-gateway:8080").rstrip("/")
-MODEL = os.environ.get("LRMAGENT_DRIVE_MODEL", "deepseek-flash")
+MODEL = os.environ.get("LRMAGENT_DRIVE_MODEL", "deepseek-flash")  # DeepSeek V4 Flash
+# Tried in turn when a model fails or answers empty (its thinking can use up a small token budget).
+FALLBACKS = [m.strip() for m in os.environ.get("LRMAGENT_DRIVE_FALLBACK", "deepseek-v4-pro").split(",") if m.strip()]
+MAX_TOKENS = int(os.environ.get("LRMAGENT_DRIVE_MAX_TOKENS", "4000") or 4000)
 FIRST_WRITE_AFTER = 20 * 60   # the file exists by report + 30 min (checked every 5)
 FOLLOW_FOR = 6 * 3600         # replies counted for this long after a report (or until the next one)
 EVERY = 300
@@ -124,28 +128,50 @@ def compose(group, report, start, after, update=False, post=None):
     form = _UPDATE if update else _FULL.format(group=group, when=when)
     prompt = _PROMPT.format(group=group, when=when, form=form, report=report["text"][:6000],
                             after="\n".join(_line(e) for e in after)[:8000] or "(belum ada)")
-    body = {"model": MODEL, "max_tokens": 900, "temperature": 0.2, "messages": [{"role": "user", "content": prompt}]}
+    why = "model tidak bisa dihubungi"
+    for model in [MODEL] + [m for m in FALLBACKS if m != MODEL]:
+        body = {"model": model, "max_tokens": MAX_TOKENS, "temperature": 0.2, "messages": [{"role": "user", "content": prompt}]}
+        try:
+            if post is None:
+                key = conf().get("deepseek_api_key")
+                if not key:
+                    raise RuntimeError("kunci DeepSeek belum diisi")
+                base = (conf().get("deepseek_api_base") or "https://api.deepseek.com/v1").rstrip("/")
+                req = urllib.request.Request(base + "/chat/completions", data=json.dumps(body).encode(), method="POST",
+                                             headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"})
+                with urllib.request.urlopen(req, timeout=120) as r:
+                    reply = json.loads(r.read())
+            else:
+                reply = post(body)
+            choice = reply["choices"][0]
+            text = str(choice["message"].get("content") or "").strip()
+            text = re.sub(r"```[a-z]*\n?|```", "", text).replace("**", "").strip()
+            if not text or text.startswith("{"):
+                raise RuntimeError("jawaban model kosong" + (" (batas token habis untuk berpikir)" if choice.get("finish_reason") == "length" else ""))
+            return scrub(text)
+        except urllib.error.HTTPError as e:
+            why = "saldo model habis" if e.code == 402 else f"model menolak (HTTP {e.code})"
+        except Exception as e:  # noqa: BLE001 - written as one plain line, never the raw error
+            why = "model tidak menjawab tepat waktu" if "timed out" in str(e).lower() else (
+                str(e)[:80] if isinstance(e, RuntimeError) else "model tidak bisa dihubungi")
+        logger.warning(f"[DriveNotes] {model}: {why}")
+    _tell_owner(f"Analisa laporan grup {group} ({when}) gagal: {why}. Saya coba lagi otomatis di putaran berikutnya.")
+    return f"Analisa gagal: {why}"
+
+
+_last_told = {"at": 0}
+
+
+def _tell_owner(text):
+    """A failed analysis goes to the owner's own chat only (never a group), at most once an hour."""
+    if time.time() - _last_told["at"] < 3600:
+        return
+    _last_told["at"] = time.time()
     try:
-        if post is None:
-            key = conf().get("deepseek_api_key")
-            if not key:
-                raise RuntimeError("kunci DeepSeek belum diisi")
-            base = (conf().get("deepseek_api_base") or "https://api.deepseek.com/v1").rstrip("/")
-            req = urllib.request.Request(base + "/chat/completions", data=json.dumps(body).encode(), method="POST",
-                                         headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"})
-            with urllib.request.urlopen(req, timeout=90) as r:
-                reply = json.loads(r.read())
-        else:
-            reply = post(body)
-        text = str(reply["choices"][0]["message"].get("content") or "").strip()
-        text = re.sub(r"```[a-z]*\n?|```", "", text).replace("**", "").strip()
-        if not text or text.startswith("{"):
-            raise RuntimeError("jawaban model kosong")
-        return scrub(text)
-    except Exception as e:  # noqa: BLE001 - written as one plain line, never the raw error
-        why = "model tidak menjawab tepat waktu" if "timed out" in str(e).lower() else (
-            str(e)[:80] if isinstance(e, RuntimeError) else "model tidak bisa dihubungi")
-        return f"Analisa gagal: {why}"
+        from agent import lrm_activity
+        lrm_activity._notify_owner("default", "\u26a0\ufe0f " + text)
+    except Exception:
+        pass
 
 
 def file_name(start, group):
@@ -231,6 +257,12 @@ def run_once(journal=None, write=None, model=None, now=None, state=None):
                 out = drive_write(fname, content, post=write)
                 state[key] = {"fileId": out.get("fileId", ""), "name": fname, "seen": len(after), "content": content, "at": now}
                 written.append(fname)
+            elif rec.get("content", "").startswith("Analisa gagal") and now - report["at"] / 1000 <= FOLLOW_FOR + 3600:
+                content = compose(name, report, start, after, post=model)
+                if not content.startswith("Analisa gagal"):
+                    drive_write(rec["name"], content, rec.get("fileId", ""), post=write)
+                    rec.update(seen=len(after), content=content, at=now)
+                    written.append(rec["name"])
             elif len(after) > rec["seen"]:
                 new = after[rec["seen"]:]
                 section = compose(name, report, start, new, update=True, post=model)
