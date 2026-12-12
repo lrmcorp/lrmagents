@@ -34,7 +34,20 @@ API_TOKEN = os.environ.get("LRMAGENT_DD_API_TOKEN", "").strip()
 # More systems with the same API: Limitless Fitness. Their request ids carry a prefix ("lf:123") so
 # cases from two systems never collide; Daily Dose ids stay as they are.
 SYSTEMS = {"dd": (API_BASE, API_TOKEN, "Daily Dose"),
-           "lf": (os.environ.get("LRMAGENT_LF_API_BASE", "").strip().rstrip("/"), os.environ.get("LRMAGENT_LF_API_TOKEN", "").strip(), "Limitless")}
+           "lf": (os.environ.get("LRMAGENT_LF_API_BASE", "").strip().rstrip("/"), os.environ.get("LRMAGENT_LF_API_TOKEN", "").strip(), "Limitless Fitness")}
+
+
+def _tag(key, req):
+    """A request from another system: prefixed id, and its brand in the branch name (Limitless calls its
+    branch just "Jakarta Barat"; the admin group is "Limitless Fitness - ADM")."""
+    if key == "dd" or not isinstance(req, dict) or req.get("id") is None:
+        return req
+    out = {**req, "id": f"{key}:{req['id']}"}
+    brand = SYSTEMS[key][2]
+    branch = req.get("branch") if isinstance(req.get("branch"), dict) else {"name": str(req.get("branch") or "")}
+    if brand.split()[0].lower() not in str(branch.get("name") or "").lower():
+        out["branch"] = {**branch, "name": f"{brand} {branch.get('name') or ''}".strip()}
+    return out
 BRANCHES = [b.strip() for b in os.environ.get("LRMAGENT_APPROVAL_BRANCHES", "Daily Dose SBY,Daily Dose GG,Limitless").split(",") if b.strip()]
 WAVES = sorted(int(h) for h in os.environ.get("LRMAGENT_APPROVAL_WAVES", "9,11,13,15,17,19,21").split(",") if h.strip().isdigit())
 AGENT = os.environ.get("LRMAGENT_APPROVAL_AGENT", os.environ.get("LORIUM_AGENT", "default")).strip() or "default"
@@ -649,18 +662,13 @@ def api_pending():
         if not (base and token):
             continue
         for req in (_api("GET", API_PATH + "?status=pending", system=key) or {}).get("items") or []:
-            if key != "dd" and req.get("id") is not None:
-                req = {**req, "id": f"{key}:{req['id']}"}
-            items.append(req)
+            items.append(_tag(key, req))
     return items
 
 
 def api_get(request_id):
     key, raw = _split(request_id)
-    req = _api("GET", f"{API_PATH}/{urllib.parse.quote(raw)}", system=key)
-    if key != "dd" and isinstance(req, dict) and req.get("id") is not None:
-        req = {**req, "id": f"{key}:{req['id']}"}
-    return req
+    return _tag(key, _api("GET", f"{API_PATH}/{urllib.parse.quote(raw)}", system=key))
 
 
 def api_decide(request_id, action, body):
