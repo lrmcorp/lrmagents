@@ -90,5 +90,15 @@ def boom(body):
 
 check("model down keeps the original", q.shorten_for_group(long_, boom) == (long_, False))
 
+
+# A text that announces a decision never reaches the group before the owner decides.
+q, sent = load(test=False)
+q.group_for = lambda branch, groups=None: "g1@g.us"
+dec = new_case()
+dec["claude"] = {"forVersion": "v9", "version": 3, "info": "A2 - Brigitta: pengajuan batal tidak disetujui owner. Sesi tidak dikembalikan."}
+ok, why = q.claude_to_group({}, dec, 5000, GROUPS, "info")
+check("decision text held back from the group", not ok and sent["group"] == [] and "keputusan" in why.lower() or why == "announces a decision the owner has not made")
+check("owner told the text was held", sent["owner"] and "tidak dikirim ke grup" in sent["owner"][-1])
+
 print("FAILED" if FAILS else "ALL PASSED")
 sys.exit(1 if FAILS else 0)

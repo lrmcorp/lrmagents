@@ -1244,6 +1244,12 @@ _TO_GROUP = {"question": ("claudeAsked", "Pertanyaan Claude", "pertanyaan Claude
              "info": ("claudeInfo", "Info Claude", "info Claude")}
 
 
+# Only the owner decides. A text for the group that announces a decision ("tidak disetujui", "ditolak",
+# "sesi tidak dikembalikan") is never sent: the admin would act on it before the owner has.
+_DECISION = re.compile(r"(?i)\b(tidak\s+disetujui|disetujui|ditolak|di-?tolak|di-?approve|di-?acc|sudah\s+acc|"
+                       r"sesi\s+(tidak\s+)?dikembalikan|keputusan\s+(owner|reyner|bapak|pak))\b")
+
+
 def claude_to_group(state, case, now, groups=None, field="question"):
     """Claude's text for the branch admin group, verbatim, once per file version, never to the owner.
     Returns (sent, why not)."""
@@ -1265,6 +1271,12 @@ def claude_to_group(state, case, now, groups=None, field="question"):
         done.append({**record, "skipped": "sama dengan pesan sebelumnya"})
         _log(case, now, f"{label} v{c.get('version')} sama dengan yang sudah dikirim, tidak dikirim lagi")
         return False, "same text as before"
+    if _DECISION.search(text):
+        done.append({**record, "skipped": "menyebut keputusan sebelum owner memutuskan"})
+        _log(case, now, f"{label} v{c.get('version')} tidak dikirim ke grup: menyebut keputusan, padahal belum ada OK/TOLAK owner")
+        send_owner(f"Approval Queue: {lower} untuk {code} ({short_branch(case['branch'])}) menyebut keputusan "
+                   f"(mis. \"tidak disetujui\"), jadi tidak dikirim ke grup. Keputusan tetap di Bapak lewat OK/TOLAK {code}.")
+        return False, "announces a decision the owner has not made"
     if _LINK.search(text):
         done.append({**record, "skipped": "berisi tautan"})
         _log(case, now, f"{label} v{c.get('version')} berisi tautan, tidak dikirim ke grup admin")
