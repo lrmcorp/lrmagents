@@ -271,6 +271,43 @@ def drive_folder(parent_id, name):
         raise GoogleError(f"Google Drive answered {e.code} for the {name} folder")
 
 
+def drive_list(folder_id):
+    """Files directly in folder_id (not trashed): [{id, name, modifiedTime, mimeType}]."""
+    token = _access_token("drive")
+    files, page = [], ""
+    while True:
+        params = {"q": f"'{folder_id}' in parents and trashed = false", "fields": "nextPageToken, files(id, name, modifiedTime, mimeType)",
+                  "pageSize": "200", "supportsAllDrives": "true", "includeItemsFromAllDrives": "true"}
+        if page:
+            params["pageToken"] = page
+        req = urllib.request.Request(f"https://www.googleapis.com/drive/v3/files?{urllib.parse.urlencode(params)}",
+                                     headers={"Authorization": f"Bearer {token}"})
+        try:
+            with urllib.request.urlopen(req, timeout=30) as r:
+                data = json.loads(r.read() or b"{}")
+        except urllib.error.HTTPError as e:
+            raise GoogleError(f"Google Drive answered {e.code} when listing a folder")
+        files += data.get("files") or []
+        page = data.get("nextPageToken") or ""
+        if not page or len(files) >= 2000:
+            return files
+
+
+def drive_read(file_id, mime_type=""):
+    """A file's text: plain files are downloaded, Google Docs exported as plain text."""
+    token = _access_token("drive")
+    quoted = urllib.parse.quote(file_id)
+    if mime_type == "application/vnd.google-apps.document":
+        url = f"https://www.googleapis.com/drive/v3/files/{quoted}/export?mimeType=text%2Fplain"
+    else:
+        url = f"https://www.googleapis.com/drive/v3/files/{quoted}?alt=media&supportsAllDrives=true"
+    try:
+        with urllib.request.urlopen(urllib.request.Request(url, headers={"Authorization": f"Bearer {token}"}), timeout=30) as r:
+            return r.read(200_000).decode("utf-8", errors="replace")
+    except urllib.error.HTTPError as e:
+        raise GoogleError(f"Google Drive answered {e.code} when reading a file")
+
+
 def _api(method, url, body=None, params=None):
     if params:
         url += "?" + urllib.parse.urlencode(params, doseq=True)

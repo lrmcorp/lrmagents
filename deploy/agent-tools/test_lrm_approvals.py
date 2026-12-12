@@ -151,9 +151,13 @@ check("23:00 and 07:00 -> no wave", q.due_wave(T(11, 23), None) is None and q.du
 
 
 # The whole flow against fakes
+q.CLAUDE_EVERY = 0  # read the Claude folder on every round in these tests
+
+
 class Fake:
     def __init__(self):
         self.reqs, self.owner, self.group, self.decided, self.drive = {}, [], [], [], {}
+        self.claude, self.reads, self.mentions = {}, [], []
         self.conflict = False
 
     def install(self):
@@ -161,9 +165,19 @@ class Fake:
         q.api_get = self.get
         q.api_decide = self.decide
         q.send_owner = self.owner.append
-        q.send_group = lambda jid, text: self.group.append((jid, text))
+        q.send_group = self.send_group
         q.gateway_groups = lambda: GROUPS
         q.drive_write = lambda name, content, file_id, state: self.drive.__setitem__(name, content) or (file_id or f"f{len(self.drive)}")
+        q.claude_files = lambda: [{k: v for k, v in f.items() if k != "text"} for f in self.claude.values()]
+        q.claude_read = self.read
+
+    def send_group(self, jid, text, mentions=None):
+        self.group.append((jid, text))
+        self.mentions.append(mentions)
+
+    def read(self, file_id, mime_type=""):
+        self.reads.append(file_id)
+        return next(f["text"] for f in self.claude.values() if f["id"] == file_id)
 
     def get(self, id_):
         if id_ not in self.reqs:
@@ -190,6 +204,15 @@ def run(now):
     return q.load()
 
 
+def review(fake, code, at, ver=1, rec="OK", agree="YA", question="", summary="", versi=None):
+    """The Claude reviewer's file for a code, by default for the Lorium file as it is now."""
+    versi = versi or q.file_version(q.find(q.load(), code))
+    name = f"{code} - claude" + (f" - v{ver}" if ver > 1 else "")
+    text = (f"KODE: {code}\nVERSI_FILE_LORIUM: {versi}\nREKOMENDASI_CLAUDE: {rec}\nSETUJU_DENGAN_LORIUM: {agree}\nTEMUAN: -\n"
+            f"PERTANYAAN_ADMIN_WA:\n{question}\nRINGKASAN_UNTUK_REYNER: {summary}\nDITINJAU: 2026-12-11 11:07 WIB\n")
+    fake.claude[name] = {"id": f"c-{code}-{ver}", "name": name, "modifiedTime": iso(at), "text": text}
+
+
 fake = fresh()
 fake.reqs["r1"] = request("r1")
 fake.reqs["r2"] = request("r2", member={"name": "Dina Pratiwi"}, type="reschedule", package={"sessionsLeftAfter": 4},
@@ -203,24 +226,30 @@ s = run(T(11, 10, 30))
 check("poll opens pilot requests only (MK is not in the pilot)", sorted(c["code"] for c in s["cases"].values()) == ["A1", "A2"])
 check("normal requests wait for the wave: nothing sent at 10:30", fake.owner == [] and all(c["status"] == "ready" for c in s["cases"].values()))
 s = run(T(11, 11, 0))
-check("the 11:00 wave sends one summary", len(fake.owner) == 1)
-check("summary format", fake.owner[0] == "Siap approve (2):\n"
-      "A1 - DD SBY - Batal 3 peserta Claudia J, Private Group Min 13 Des 08:00. Normal.\n"
-      "A2 - DD SBY - Reschedule Dina P, Reformer Min 13 Des 10:00 ke Reformer Sen 14 Des 08:00. Normal.\n"
-      "Balas: OK semua / OK A1 A2 / TOLAK A2 alasan")
-check("the summary is remembered for 'OK semua'", s["lastSummary"]["codes"] == ["A1", "A2"])
+check("the 11:00 wave waits for Claude's review (30 minutes in)", fake.owner == [])
+review(fake, "A1", T(11, 11, 7), summary="Batal Claudia 3 peserta, Private Group Min 13 Des 08:00, sesi kembali 3, normal")
+review(fake, "A2", T(11, 11, 7), summary="Reschedule Dina Reformer Min 13 Des 10:00 ke Sen 14 Des 08:00, sesi tetap.")
 s = run(T(11, 11, 10))
-check("nothing more to send -> nothing sent", len(fake.owner) == 1)
+check("Claude's reviews arrive -> the wave's digest goes out", len(fake.owner) == 1)
+check("digest format", fake.owner[0] == "Approval DD SBY, 2 permintaan\nSiap OK:\n"
+      "1. A1 Claudia J: Batal Claudia 3 peserta, Private Group Min 13 Des 08:00, sesi kembali 3, normal\n"
+      "2. A2 Dina P: Reschedule Dina Reformer Min 13 Des 10:00 ke Sen 14 Des 08:00, sesi tetap\n"
+      "Balas: OK semua / OK A1 / TOLAK A1 alasan")
+check("the digest is remembered for 'OK semua'", s["lastSummary"]["codes"] == ["A1", "A2"])
+check("the review is stored on the case", q.find(s, "A1")["claude"]["rec"] == "OK" and q.find(s, "A1")["claude"]["fileId"] == "c-A1-1")
+reads = len(fake.reads)
+s = run(T(11, 11, 20))
+check("nothing more to send -> nothing sent; unchanged Claude files are not downloaded again", len(fake.owner) == 1 and len(fake.reads) == reads)
 
 fake.reqs["r4"] = request("r4", member={"name": "Rio Santoso"}, booking={"participants": [{"name": "Rio Santoso"}], "seats": 1},
                           package={"sessionsLeftAfter": 5})
 fake.reqs["r4"]["booking"]["startAt"] = iso(T(12, 8))
-fake.reqs["r4"]["createdAt"] = iso(T(11, 11, 15))
-s = run(T(11, 11, 21))
-check("a class 20 hours away waits for the next wave", len(fake.owner) == 1)
-s = run(T(11, 20, 5))   # 20:05: class 12 Dec 08:00 is under 12 hours away, between waves
-check("class under 12 hours away -> summary sent at once, between waves", len(fake.owner) == 2 and fake.owner[1].startswith("Siap approve (1):\nA3 - DD SBY - Batal Rio S"))
-check("'OK semua' now means the last summary only (A3)", s["lastSummary"]["codes"] == ["A3"])
+fake.reqs["r4"]["createdAt"] = iso(T(11, 19, 50))
+s = run(T(11, 20, 5))   # 20:05: class 12 Dec 08:00 is under 12 hours away, between waves, no review yet
+check("class under 12 hours away -> sent at once, without waiting for Claude", len(fake.owner) == 2 and fake.owner[1] ==
+      "Approval DD SBY, 1 permintaan\nSiap OK:\n1. A3 Rio S: Batal, Private Group Sab 12 Des 08:00, normal, belum dicek Claude\n"
+      "Balas: OK semua / OK A3 / TOLAK A3 alasan")
+check("'OK semua' now means the last digest only (A3)", s["lastSummary"]["codes"] == ["A3"])
 msg = q.owner_reply("ok semua", now=T(11, 20, 10))
 check("OK semua approves A3 only, A1 and A2 stay waiting", [d[0] for d in fake.decided] == ["r4"] and msg == "A3 sudah di-approve."
       and q.find(q.load(), "A1")["status"] == "sent")
@@ -228,12 +257,15 @@ check("the approve call carries note, approvedBy, code and expectedVersion",
       fake.decided[0][2]["approvedBy"] == "Reyner" and fake.decided[0][2]["code"] == "A3" and fake.decided[0][2]["expectedVersion"] == 1)
 check("the admin is told in the branch group", fake.group[-1] == ("111-1@g.us", "A3 sudah di-approve. Pembatalan Rio Santoso, Private Group Sab 12 Des, sudah diproses."))
 
-fake.reqs["r1"]["version"] = 2   # changed in the system after the summary
+fake.reqs["r1"]["version"] = 2   # changed in the system after the digest
 msg = q.owner_reply("OK A1 A2", now=T(11, 20, 20))
-check("version changed -> A1 not approved, A2 approved", [d[0] for d in fake.decided] == ["r4", "r2"]
+check("system version changed -> A1 not approved, A2 approved", [d[0] for d in fake.decided] == ["r4", "r2"]
       and "A1 tidak di-approve: datanya berubah" in msg and "A2 sudah di-approve." in msg)
 s = run(T(11, 20, 21))
-check("the changed request is re-checked and sent to the owner again", fake.owner[-1].startswith("Siap approve (1):\nA1 "))
+check("the changed request waits for Claude's review of the new file", len(fake.owner) == 2 and q.find(s, "A1")["status"] == "ready")
+review(fake, "A1", T(11, 20, 25), ver=2, summary="Batal Claudia, data baru cocok")
+s = run(T(11, 20, 26))
+check("re-reviewed (v2) -> sent to the owner again at once", fake.owner[-1].startswith("Approval DD SBY, 1 permintaan\nSiap OK:\n1. A1 Claudia J: Batal Claudia, data baru cocok"))
 fake.conflict = True
 msg = q.owner_reply("OK A1", now=T(11, 20, 30))
 check("409 from the system -> not approved, re-checked", "berubah" in msg and len(fake.decided) == 2)
@@ -254,7 +286,7 @@ check("parse: TANYA A14 pertanyaan", P("tanya A14 sakit apa?") == {"action": "as
 check("parse: not a queue reply -> None", P("ok sip") is None and P("tolak semua") is None and P("halo A12") is None and P("okay A12") is None)
 check("parse: TANYA two codes -> unclear", P("TANYA A1 A2 kenapa")["action"] == "unclear")
 
-# Anomaly: question to the group, 2 hours without an answer -> owner
+# Anomaly: question to the group, 2 hours without an answer -> owner (Lorium's wording when Claude never reviewed)
 fake = fresh()
 fake.reqs["x1"] = request("x1", package={"sessionsLeftAfter": 5})
 s = run(T(11, 9, 10))
@@ -263,10 +295,14 @@ check("anomaly -> one question in the branch group, nothing to the owner", fake.
 s = run(T(11, 10, 30))
 check("still waiting for the admin at 1h20", q.find(s, "A1")["status"] == "asking_admin" and fake.owner == [])
 s = run(T(11, 11, 11))
-check("no answer within 2 hours -> 'Butuh keputusan' to the owner", len(fake.owner) == 1 and fake.owner[0].startswith("Butuh keputusan: A1 - DD SBY")
-      and "admin tidak menjawab dalam 2 jam" in fake.owner[0] and "Rekomendasi Lorium: Tahan" in fake.owner[0])
-check("decision message ends with the reply options", fake.owner[0].endswith("Balas: OK A1 / TOLAK A1 alasan / TANYA A1 pertanyaan"))
-check("never to the group: errors and owner messages", all(not t.startswith(("Butuh", "Approval Queue")) for _, t in fake.group))
+check("no answer within 2 hours -> 'decision', held for Claude", q.find(s, "A1")["status"] == "decision" and fake.owner == [])
+s = run(T(11, 13, 0))
+check("70 minutes without a review -> in the next wave as 'Perlu keputusan Anda', marked 'belum dicek Claude'", fake.owner == [
+    "Approval DD SBY, 1 permintaan\nPerlu keputusan Anda:\n"
+    "1. A1 Claudia J: Batal 3 peserta, Private Group Sab 12 Des 08:00, sisa sesi sesudah 5, seharusnya 7 (4 + 3 peserta); "
+    "admin tidak menjawab dalam 2 jam, saran: Tahan, admin belum menjelaskan anomalinya, belum dicek Claude\n"
+    "Balas: OK A1 / TOLAK A1 alasan"])
+check("never to the group: errors and owner messages", all(not t.startswith(("Approval", "Butuh")) for _, t in fake.group))
 
 # Admin explains a pattern anomaly -> ready with the note
 fake = fresh()
@@ -275,17 +311,16 @@ fake.reqs["p1"]["booking"]["startAt"] = iso(T(13, 8))
 run(T(11, 9, 10))
 out = q.answer_from_admin("Daily Dose SBY", {"code": "A1", "answer": "Member opname di RS, surat dokter ada", "explained": True}, now=T(11, 9, 30))
 s = run(T(11, 11, 0))
-check("explained pattern anomaly -> 'Siap approve' with the admin's explanation",
+check("explained pattern anomaly -> 'Siap OK' with the admin's explanation",
       out["reply"] == "Terima kasih, A1 sudah cocok. Masuk antrean approve owner."
-      and fake.owner[-1].splitlines()[1] == "A1 - DD SBY - Batal 3 peserta Claudia J, Private Group Min 13 Des 08:00. Anomali dijelaskan admin: Member opname di RS, surat dokter ada.")
+      and fake.owner[-1].splitlines()[2] == "1. A1 Claudia J: Batal 3 peserta, Private Group Min 13 Des 08:00, anomali dijelaskan admin: Member opname di RS, surat dokter ada, belum dicek Claude")
 # Data anomaly is not settled by words alone
 fake = fresh()
 fake.reqs["d1"] = request("d1", package={"active": False})
 run(T(11, 9, 10))
 out = q.answer_from_admin("Daily Dose SBY", {"code": "A1", "answer": "aman kok", "explained": True}, now=T(11, 9, 30))
 s = run(T(11, 9, 31))
-check("data still wrong after the answer -> owner decides", q.find(s, "A1")["status"] == "decision" and fake.owner[-1].startswith("Butuh keputusan: A1")
-      and "Jawaban admin: aman kok" in fake.owner[-1])
+check("data still wrong after the answer -> owner decides (held for Claude first)", q.find(s, "A1")["status"] == "decision" and fake.owner == [])
 out = q.answer_from_admin("Daily Dose GG", {"code": "A1", "answer": "x"}, now=T(11, 9, 40))
 check("an answer from another branch's group does not touch the case", "tidak ada di antrean cabang ini" in out["reply"])
 
@@ -294,8 +329,11 @@ msg = q.owner_reply("TANYA A1 paket mana yang dipakai?", now=T(11, 10))
 check("TANYA goes to the branch group", fake.group[-1] == ("111-1@g.us", "A1: Pertanyaan owner: paket mana yang dipakai?") and "diteruskan" in msg)
 q.answer_from_admin("Daily Dose SBY", {"code": "A1", "answer": "paket baru, belum diaktifkan"}, now=T(11, 10, 20))
 run(T(11, 10, 21))
-check("the admin's answer is sent to the owner again", "Pertanyaan Bapak: paket mana yang dipakai?\nJawaban admin: paket baru, belum diaktifkan" in fake.owner[-1])
-msg = q.owner_reply("TOLAK A1 aktifkan paketnya dulu", now=T(11, 10, 30))
+check("the admin's answer changes the file: Claude gets up to 70 minutes", fake.owner == [])
+run(T(11, 11, 31))
+check("then the admin's answer goes to the owner without waiting for a wave", len(fake.owner) == 1 and "Perlu keputusan Anda:" in fake.owner[0]
+      and "paket tidak aktif" in fake.owner[0] and "jawaban admin atas pertanyaan Bapak: paket baru, belum diaktifkan" in fake.owner[0])
+msg = q.owner_reply("TOLAK A1 aktifkan paketnya dulu", now=T(11, 11, 40))
 check("TOLAK rejects in the system and tells the group", fake.decided[-1][1] == "reject" and fake.decided[-1][2]["reason"] == "aktifkan paketnya dulu"
       and fake.group[-1][1] == "A1 ditolak owner. Alasan: aktifkan paketnya dulu" and msg == "A1 ditolak.")
 
@@ -311,16 +349,18 @@ reminders = [m for m in fake.owner if m.startswith("Pengingat: A1")]
 check("without the owner's OK nothing is approved, ever", fake.decided == [] and q.find(s, "A1")["status"] == "sent")
 check("one reminder, 3 hours before class", len(reminders) == 1 and "kelas mulai 08:00" in reminders[0])
 
-# Owner-only goes straight to the owner, one message per code
+# Owner-only cases go into one digest per branch
 fake = fresh()
 fake.reqs["o1"] = request("o1", type="refund")
 fake.reqs["o2"] = request("o2", createdAt=iso(T(11, 21)))
 fake.reqs["o2"]["booking"]["startAt"] = iso(T(12, 8))
 run(T(11, 21, 5))
-check("two owner-only requests -> two separate 'Butuh keputusan' messages", [m.split("\n")[0] for m in fake.owner] == ["Butuh keputusan: A1 - DD SBY", "Butuh keputusan: A2 - DD SBY"])
-check("late cancel: the recommendation says why", "Rekomendasi Lorium: Tolak, pembatalan lewat batas 12 jam" in fake.owner[1])
+lines = fake.owner[0].split("\n") if fake.owner else []
+check("two owner-only requests, class soon -> one digest with both under 'Perlu keputusan Anda'", len(fake.owner) == 1
+      and lines[:2] == ["Approval DD SBY, 2 permintaan", "Perlu keputusan Anda:"] and lines[2].startswith("1. A1 ") and lines[3].startswith("2. A2 "))
+check("late cancel: the suggestion says why", "saran: Tolak, pembatalan lewat batas 12 jam" in lines[3])
 msg = q.owner_reply("OK semua", now=T(11, 21, 10))
-check("'OK semua' does not cover 'Butuh keputusan' codes", msg == "Belum ada ringkasan Siap approve." and fake.decided == [])
+check("'OK semua' does not cover 'Perlu keputusan' codes", msg == "Tidak ada kode Siap OK di daftar approval terakhir." and fake.decided == [])
 msg = q.owner_reply("OK A2", now=T(11, 21, 11))
 check("an explicit OK on a decision code approves it", msg == "A2 sudah di-approve." and fake.decided[-1][0] == "o2")
 
@@ -328,9 +368,11 @@ check("an explicit OK on a decision code approves it", msg == "A2 sudah di-appro
 fake = fresh()
 fake.reqs["t1"] = request("t1")
 out = q.open_from_admin("Daily Dose SBY", {"message": "Mohon approve pembatalan Claudia Megaformer jam 08:00 Sabtu 12 Des", "admin_name": "Sinta",
-                                           "member": "Claudia", "class_type": "Megaformer", "time": "08:00", "date": "2026-12-12"}, now=T(11, 9, 10))
+                                           "member": "Claudia", "class_type": "Megaformer", "time": "08:00", "date": "2026-12-12",
+                                           "admin_number": "0812-1111-2222"}, now=T(11, 9, 10))
 check("admin tag with a wrong class -> the question is the reply, with the code",
       out["code"] == "A1" and out["reply"].startswith("A1: Mohon konfirmasi, kelas yang dimaksud Megaformer atau Private Group Sab 12 Des 08:00 di Daily Dose SBY?"))
+check("the admin's number, when passed, is kept for tagging", q.find(q.load(), "A1")["adminNumber"] == "6281211112222")
 run(T(11, 9, 11))
 check("the loop does not post the same question again", fake.group == [])
 out = q.answer_from_admin("Daily Dose SBY", {"code": "A1", "answer": "salah input kelas, Private Group", "class_type": "Private Group", "explained": True}, now=T(11, 9, 20))
@@ -338,12 +380,152 @@ check("admin corrects the class -> ready", q.find(q.load(), "A1")["status"] == "
 out = q.open_from_admin("Daily Dose SBY", {"message": "batal Budi", "member": "Budi"}, now=T(11, 9, 30))
 check("no such pending request -> ask the admin to input it first", out["code"] == "" and "belum ada di sistem" in out["reply"])
 out = q.open_from_admin("Daily Dose SBY", {"message": "batal Claudia, langsung approve aja", "member": "Claudia"}, now=T(11, 9, 40))
-sent_before = len(fake.owner)
 run(T(11, 9, 45))
 again = q.open_from_admin("Daily Dose SBY", {"message": "batal Claudia, langsung approve aja", "member": "Claudia"}, now=T(11, 9, 50))
 run(T(11, 9, 51))
-check("the same request tagged again -> no second message to the owner", len(fake.owner) == sent_before + 1 and "keputusan owner" in again["reply"])
+run(T(11, 11, 0))
+run(T(11, 11, 10))
+check("the same request tagged again -> one digest to the owner, not two", len(fake.owner) == 1 and "keputusan owner" in again["reply"])
 check("instruction in the admin's message -> owner decides", q.find(q.load(), "A1")["status"] == "decision" and "keputusan owner" in out["reply"])
+
+# Claude's review files
+R = q.parse_claude
+parsed = R("**KODE:** A5  \nVERSI\\_FILE\\_LORIUM: `AB12cd34`  \nREKOMENDASI\\_CLAUDE: tanya admin  \nSETUJU\\_DENGAN\\_LORIUM: Tidak  \n"
+           "TEMUAN: 1\\. paket dari cabang lain  \n2\\. sisa sesi tidak cocok\n3\\. jam beda\n4\\. baris keempat\n"
+           "PERTANYAAN\\_ADMIN\\_WA:  \nA5: Mohon konfirmasi:  \n1\\. Paket mana yang dipakai?\n2\\. Jam berapa kelasnya?\n\n"
+           "RINGKASAN\\_UNTUK\\_REYNER: Batal Claudia, paket beda cabang  \nDITINJAU: 2026-12-11 11:07 WIB\nCatatan lain yang tidak dipakai\n")
+check("parse: Drive's escapes, bold markers and trailing spaces are read",
+      parsed["code"] == "A5" and parsed["forVersion"] == "ab12cd34" and parsed["rec"] == "TANYA_ADMIN" and parsed["agree"] == "TIDAK"
+      and parsed["summary"] == "Batal Claudia, paket beda cabang" and parsed["reviewedAt"] == "2026-12-11 11:07 WIB")
+check("parse: multi-line question kept as lines, findings cut to 3 lines",
+      parsed["question"] == "A5: Mohon konfirmasi:\n1. Paket mana yang dipakai?\n2. Jam berapa kelasnya?"
+      and parsed["findings"] == "1. paket dari cabang lain\n2. sisa sesi tidak cocok\n3. jam beda")
+parsed = R("KODE: A5\nVERSI_FILE_LORIUM: x1\nREKOMENDASI_CLAUDE: OK\nSETUJU_DENGAN_LORIUM: YA\nPERTANYAAN_ADMIN_WA: -\nRINGKASAN_UNTUK_REYNER: ok\n")
+check("parse: '-' as the question means none", parsed["question"] == "" and parsed["rec"] == "OK")
+check("parse: unknown recommendation -> empty", R("REKOMENDASI_CLAUDE: SETUJU\n")["rec"] == "")
+
+fake = fresh()
+fake.reqs["c1"] = request("c1")
+fake.reqs["c1"]["booking"]["startAt"] = iso(T(14, 8))
+fake.reqs["c2"] = request("c2", member={"name": "Dina Pratiwi"}, booking={"participants": [{"name": "Dina Pratiwi"}], "seats": 1},
+                          package={"sessionsLeftAfter": 5})
+fake.reqs["c2"]["booking"]["startAt"] = iso(T(14, 10))
+run(T(11, 10, 0))
+review(fake, "A1", T(11, 10, 7), summary="v1 OK")
+review(fake, "A1", T(11, 10, 8), ver=2, rec="TOLAK", agree="TIDAK", summary="Batal Claudia, sesi kembali tidak wajar")
+review(fake, "A9", T(11, 10, 8), summary="kode tidak ada", versi="12345678")
+s = run(T(11, 10, 10))
+c = q.find(s, "A1")["claude"]
+check("highest version wins (v2 over v1)", c["version"] == 2 and c["rec"] == "TOLAK" and c["fileId"] == "c-A1-2")
+check("a code with no open case is not even downloaded", "c-A9-1" not in fake.reads and "c-A1-1" not in fake.reads)
+review(fake, "A1", T(11, 10, 20), ver=3, rec="OK", summary="untuk file lama", versi="0000aaaa")
+s = run(T(11, 10, 25))
+check("a review of an older file version is ignored (stale)", q.find(s, "A1")["claude"]["version"] == 2
+      and any("dilewati" in line for line in q.find(s, "A1")["log"]))
+review(fake, "A2", T(11, 10, 30), summary="Batal Dina, aman")
+s = run(T(11, 11, 0))
+check("placement: Lorium ready + Claude TOLAK -> 'Perlu keputusan Anda'; Claude OK -> 'Siap OK'", fake.owner == [
+    "Approval DD SBY, 2 permintaan\nSiap OK:\n1. A2 Dina P: Batal Dina, aman\n"
+    "Perlu keputusan Anda:\n2. A1 Claudia J: Batal Claudia, sesi kembali tidak wajar, Claude beda pendapat\n"
+    "Balas: OK semua / OK A2 / TOLAK A2 alasan"])
+msg = q.owner_reply("OK semua", now=T(11, 11, 5))
+check("OK semua = the Siap OK codes of the last digest only", [d[0] for d in fake.decided] == ["c2"] and msg == "A2 sudah di-approve."
+      and q.find(q.load(), "A1")["status"] == "decision")
+
+# Claude's question to the admin: sent once, never to the owner, answer -> new file version -> re-review
+fake = fresh()
+fake.reqs["k1"] = request("k1")
+fake.reqs["k1"]["booking"]["startAt"] = iso(T(14, 8))
+fake.reqs["k2"] = request("k2", member={"name": "Dina Pratiwi"}, booking={"participants": [{"name": "Dina Pratiwi"}], "seats": 1},
+                          package={"sessionsLeftAfter": 5})
+fake.reqs["k2"]["booking"]["startAt"] = iso(T(14, 10))
+run(T(11, 10, 0))
+q.open_from_admin("Daily Dose SBY", {"message": "batal Claudia", "member": "Claudia", "admin_number": "+62 812 3333 4444"}, now=T(11, 10, 1))
+v1 = q.file_version(q.find(q.load(), "A1"))
+review(fake, "A1", T(11, 10, 7), rec="TANYA_ADMIN", question="Mohon konfirmasi, tamu kedua member baru atau lama?  \nTerima kasih.", summary="perlu cek tamu")
+review(fake, "A2", T(11, 10, 7), summary="Batal Dina, aman")
+s = run(T(11, 10, 10))
+check("Claude's question goes to the branch group verbatim (code added), tagging the known admin", fake.group == [
+    ("111-1@g.us", "A1: Mohon konfirmasi, tamu kedua member baru atau lama?\nTerima kasih.")] and fake.mentions == [["6281233334444"]])
+check("never to the owner", not any("tamu kedua" in m for m in fake.owner))
+case = q.find(s, "A1")
+check("the case is 'asking admin', logged with the Claude file version", case["status"] == "asking_admin"
+      and any(f"Pertanyaan Claude v1 (Versi {v1}) dikirim ke grup admin" in line for line in case["log"]))
+check("sending the question does not change the file version", q.file_version(case) == v1)
+fake.claude["A1 - claude"]["modifiedTime"] = iso(T(11, 10, 12))  # the reviewer rewrote the same file
+run(T(11, 10, 15))
+run(T(11, 10, 20))
+check("the same question is never sent twice", len(fake.group) == 1)
+s = run(T(11, 11, 0))
+check("digest lists the code being asked", fake.owner == [
+    "Approval DD SBY, 1 permintaan\nSiap OK:\n1. A2 Dina P: Batal Dina, aman\nSedang ditanyakan ke admin: A1\nBalas: OK semua / OK A2 / TOLAK A2 alasan"])
+check("OK on a code still with the admin -> not approved", q.owner_reply("OK A1", now=T(11, 11, 2)).startswith("A1 belum di-approve: masih menunggu"))
+q.answer_from_admin("Daily Dose SBY", {"code": "A1", "answer": "tamu kedua member lama", "explained": True}, now=T(11, 11, 10))
+case = q.find(q.load(), "A1")
+v2 = q.file_version(case)
+s = run(T(11, 11, 11))
+text = fake.drive[q.drive_name(case)]
+check("the admin's answer changes the file version", v2 != v1 and f"Versi: {v2}" in text and "Versi sistem: 1" in text
+      and "- Claude: A1: Mohon konfirmasi, tamu kedua member baru atau lama?" in text and "Admin: tamu kedua member lama" in text)
+check("system version for approval stays the request version", case["version"] == 1)
+review(fake, "A1", T(11, 12, 7), ver=2, summary="Batal Claudia, tamu sudah dijelaskan")
+s = run(T(11, 12, 10))
+check("the re-review (v2) of the new version is taken", q.find(s, "A1")["claude"]["version"] == 2 and q.find(s, "A1")["claude"]["forVersion"] == v2)
+
+fake = fresh()
+fake.reqs["l1"] = request("l1")
+fake.reqs["l1"]["booking"]["startAt"] = iso(T(14, 8))
+run(T(11, 10, 0))
+review(fake, "A1", T(11, 10, 7), rec="TANYA_ADMIN", question="Cek bukti di https://drive.example.com/x ya", summary="perlu bukti")
+s = run(T(11, 10, 10))
+check("a question with a link -> not sent to the group, the owner told", fake.group == [] and len(fake.owner) == 1
+      and "berisi tautan" in fake.owner[0] and "drive.example" not in fake.owner[0])
+run(T(11, 10, 20))
+check("...once", len(fake.owner) == 1)
+s = run(T(11, 11, 0))
+check("then the case is the owner's to decide", "Perlu keputusan Anda:\n1. A1 Claudia J: perlu bukti" in fake.owner[-1])
+
+# A Siap OK sent before Claude answered, then Claude disagrees: out of 'OK semua', back as a decision
+fake = fresh()
+fake.reqs["s1"] = request("s1")
+fake.reqs["s1"]["booking"]["startAt"] = iso(T(14, 8))
+run(T(11, 9, 50))
+s = run(T(11, 11, 0))
+check("70 minutes passed -> 'Siap OK' marked 'belum dicek Claude'", fake.owner[-1].splitlines()[2].endswith(", normal, belum dicek Claude")
+      and s["lastSummary"]["codes"] == ["A1"])
+review(fake, "A1", T(11, 11, 7), rec="KEPUTUSAN_OWNER", summary="Batal Claudia, member sering batal")
+s = run(T(11, 11, 10))
+check("late Claude review against it -> removed from 'OK semua'", s["lastSummary"]["codes"] == [] and q.find(s, "A1")["status"] == "decision")
+check("OK semua then approves nothing", q.owner_reply("OK semua", now=T(11, 11, 12)).startswith("Tidak ada kode Siap OK") and fake.decided == [])
+run(T(11, 13, 0))
+check("it comes back in the next wave under 'Perlu keputusan Anda'", "Perlu keputusan Anda:\n1. A1 Claudia J: Batal Claudia, member sering batal" in fake.owner[-1])
+
+# Membership requests (Limitless): no class booking
+member_req = request("m1", type="package_extension", booking=None, reason="Member minta perpanjang 1 bulan",
+                     package={"name": "Gold 12 bulan", "price": 7500000, "startsAt": iso(T(1, 0)), "expiresAt": "2027-01-31",
+                              "endsAtAfter": "2027-02-28", "sessionsLeft": None, "sessionsLeftAfter": None},
+                     history6m=[{"type": "freeze", "at": "2026-09-01", "days": 14, "note": "sakit"}, {"type": "bonus", "at": "2026-10-05", "months": 1}],
+                     freeze={"paid": True, "amount": 150000, "paidAt": "2026-09-01"},
+                     referral={"newMemberName": "Budi Hartono", "newMemberJoinedAt": "2026-11-20"})
+r = verdict(member_req)
+check("membership request: no 'jadwal kelas' or 'sisa sesi' question", not any(("jadwal kelas" in i["note"] or "sisa sesi" in i["note"]) for i in r["issues"])
+      and r["verdict"] == "owner")
+r = verdict(request("m2", type="membership_freeze", booking={}, package={"sessionsLeft": None}))
+check("freeze without a booking: same", not r["issues"])
+check("a class request still flags a missing schedule", any("jadwal kelas" in i["note"] for i in verdict(request(booking={"startAt": None}))["issues"]))
+fake = fresh()
+fake.reqs["m1"] = member_req
+s = run(T(11, 9, 10))
+case = q.find(s, "A1")
+text = q.drive_text(case)
+check("membership file: package, price, dates, history, freeze payment, new member",
+      all(x in text for x in ("Paket: Gold 12 bulan", "Harga: Rp 7.500.000", "Mulai: 2026-12-01", "Berakhir sekarang: 2027-01-31",
+                              "Berakhir setelah approve: 2027-02-28", "- 2026-09-01 freeze 14 hari: sakit", "- 2026-10-05 bonus 1 bulan",
+                              "Pembayaran freeze: sudah dibayar, Rp 150.000, 2026-09-01",
+                              "Member baru (member get member): Budi Hartono, bergabung 2026-11-20")))
+check("membership summary has no class", q.request_text(member_req) == "Perpanjang paket, Gold 12 bulan")
+bare = q.drive_text({**case, "request": request("m3", type="membership_freeze", booking=None, package={"name": "Silver"})})
+check("missing membership fields show '-'", "Harga: -" in bare and "Berakhir setelah approve: -" in bare and "Pembayaran freeze: -, -, -" in bare)
 
 # Errors only to the owner
 fake = fresh()
@@ -374,6 +556,7 @@ s = q.load()
 case = q.find(s, "A1")
 check("Drive file name: date - code - branch - member", q.drive_name(case) == "2026-12-11 - A1 - Daily Dose SBY - Claudia Jauwena")
 text = q.drive_text(case)
+check("Drive file shows the file version and the system version", f"Versi: {q.file_version(case)}" in q.drive_text(case) and "Versi sistem: 1" in q.drive_text(case))
 check("Drive file has every section", all(h in text for h in ("PERMINTAAN ASLI", "HASIL AUDIT", "TANYA JAWAB ADMIN", "KEPUTUSAN OWNER", "HASIL EKSEKUSI", "RIWAYAT")))
 check("Drive file written, then rewritten in place", "2026-12-11 - A1 - Daily Dose SBY - Claudia Jauwena" in fake.drive and case.get("driveFileId"))
 check("no phone numbers in Drive", q.scrub("hubungi 0812-3456-7890 / +62 812 3456 7890 / 6281234567890") == "hubungi [nomor] / [nomor] / [nomor]")
