@@ -17,7 +17,7 @@ import { approvalQueue, ask, decideApproval, speak } from './cowagent.js';
 import { notePrompt, relayPrompt } from './designated.js';
 import { GroupJournal } from './journal.js';
 import { MonitorLog } from './monitor.js';
-import { GroupHistory, PairingBook, RateLimiter, approvalQueueReply, approvalReply, bareJid, batchable, buildMentionPayload, chunks, decide, deliveryKey, digits, extractLocalFiles, isOwnChat, isSelfChat, mediaKind, mentionsIn, messageText, normalizeSettings, phoneOf, senderPhone, toWhatsApp } from './policy.js';
+import { GroupHistory, PairingBook, RateLimiter, approvalQueueReply, approvalReply, bareJid, batchable, buildMentionPayload, chunks, decide, deliveryKey, digits, extractLocalFiles, isOwnChat, isSelfChat, mediaKind, mentionsIn, messageText, normalizeSettings, phoneOf, quotedApprovalCode, senderPhone, toWhatsApp } from './policy.js';
 
 const DATA_DIR = process.env.DATA_DIR || '/data';
 export const journal = new GroupJournal(path.join(DATA_DIR, 'journal'));
@@ -501,7 +501,10 @@ class Account {
       if (chat.endsWith('@g.us')) {
         const earlier = this.history.take(chat);
         const who = msg.pushName ? `[${msg.pushName} asks:]\n` : '';
-        prompt = [earlier, `${who}${prompt}`].filter(Boolean).join('\n\n');
+        // An admin answering Lorium's Approval Queue message by replying to it: the quoted code is the case.
+        const code = this.agentId === LORIUM ? quotedApprovalCode(msg.message, myJids) : '';
+        const about = code ? `[Reply to Lorium's message about ${code}]\n` : '';
+        prompt = [earlier, `${who}${about}${prompt}`].filter(Boolean).join('\n\n');
       }
       const reply = await ask({ agentId: this.agentId, conversationId: `whatsapp:${this.agentId}:${chat}`, text: prompt });
       clearInterval(typing);

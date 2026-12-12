@@ -158,6 +158,7 @@ class Fake:
     def __init__(self):
         self.reqs, self.owner, self.group, self.decided, self.drive = {}, [], [], [], {}
         self.claude, self.reads, self.mentions = {}, [], []
+        self.setup = []
         self.conflict = False
 
     def install(self):
@@ -170,6 +171,7 @@ class Fake:
         q.drive_write = lambda name, content, file_id, state: self.drive.__setitem__(name, content) or (file_id or f"f{len(self.drive)}")
         q.claude_files = lambda: [{k: v for k, v in f.items() if k != "text"} for f in self.claude.values()]
         q.claude_read = self.read
+        q.gateway_setup = lambda: self.setup
 
     def send_group(self, jid, text, mentions=None):
         self.group.append((jid, text))
@@ -204,12 +206,13 @@ def run(now):
     return q.load()
 
 
-def review(fake, code, at, ver=1, rec="OK", agree="YA", question="", summary="", versi=None):
+def review(fake, code, at, ver=1, rec="OK", agree="YA", question="", summary="", versi=None, info=None):
     """The Claude reviewer's file for a code, by default for the Lorium file as it is now."""
     versi = versi or q.file_version(q.find(q.load(), code))
     name = f"{code} - claude" + (f" - v{ver}" if ver > 1 else "")
     text = (f"KODE: {code}\nVERSI_FILE_LORIUM: {versi}\nREKOMENDASI_CLAUDE: {rec}\nSETUJU_DENGAN_LORIUM: {agree}\nTEMUAN: -\n"
-            f"PERTANYAAN_ADMIN_WA:\n{question}\nRINGKASAN_UNTUK_REYNER: {summary}\nDITINJAU: 2026-12-11 11:07 WIB\n")
+            f"PERTANYAAN_ADMIN_WA:\n{question}\n" + (f"INFO_KE_GRUP_WA:\n{info}\n" if info is not None else "")
+            + f"RINGKASAN_UNTUK_REYNER: {summary}\nDITINJAU: 2026-12-11 11:07 WIB\n")
     fake.claude[name] = {"id": f"c-{code}-{ver}", "name": name, "modifiedTime": iso(at), "text": text}
 
 
@@ -561,6 +564,121 @@ check("Drive file has every section", all(h in text for h in ("PERMINTAAN ASLI",
 check("Drive file written, then rewritten in place", "2026-12-11 - A1 - Daily Dose SBY - Claudia Jauwena" in fake.drive and case.get("driveFileId"))
 check("no phone numbers in Drive", q.scrub("hubungi 0812-3456-7890 / +62 812 3456 7890 / 6281234567890") == "hubungi [nomor] / [nomor] / [nomor]")
 check("dates and times stay in the Drive file", "Dibuka: 2026-12-11 09:10 WIB" in text and "2026-12-11T09:00:00+07:00" in text)
+
+
+# INFO_KE_GRUP_WA: a note for the branch group, once per file version, the case unchanged
+parsed = q.parse_claude("KODE: A3\nCABANG: Daily Dose SBY\nPERTANYAAN\\_ADMIN\\_WA: -\nINFO\\_KE\\_GRUP\\_WA: **Kelas Sab pindah ke studio 2.**\n"
+                        "Mohon diinfokan ke member.\nRINGKASAN_UNTUK_REYNER: ok")
+check("parser: INFO_KE_GRUP_WA over two lines, stops at the next field; CABANG does not leak",
+      parsed["info"] == "Kelas Sab pindah ke studio 2.\nMohon diinfokan ke member." and parsed["question"] == "" and parsed["branch"] == "Daily Dose SBY")
+fake = fresh()
+fake.reqs["i1"] = request("i1")
+fake.reqs["i1"]["booking"]["startAt"] = iso(T(14, 8))
+run(T(11, 10, 0))
+review(fake, "A1", T(11, 10, 7), info="Member ini minta dihubungi setelah jam 5 sore.", summary="Batal Claudia, aman")
+s = run(T(11, 10, 10))
+case = q.find(s, "A1")
+check("info goes to the branch group verbatim with the code", fake.group == [("111-1@g.us", "A1: Member ini minta dihubungi setelah jam 5 sore.")])
+check("info leaves the case as it was (ready, no question, no Q&A)", case["status"] == "ready" and not case.get("question") and not case.get("qa"))
+check("info logged in RIWAYAT", any("Info Claude v1" in line and "dikirim ke grup admin" in line for line in case["log"]))
+fake.claude["A1 - claude"]["modifiedTime"] = iso(T(11, 10, 12))
+run(T(11, 10, 15))
+check("info sent once per file version", len(fake.group) == 1 and not any("jam 5 sore" in m for m in fake.owner))
+
+# Tagging the admin: the one group member whose WhatsApp name matches "requested by"
+fake = fresh()
+fake.reqs["t1"] = request("t1", package={"sessionsLeftAfter": 5})  # anomaly: Lorium asks the group
+fake.setup = [{"jid": "111-1@g.us", "name": "Daily Dose SBY - ADM", "members": [
+    {"number": "628111", "name": "Sinta Dewi"}, {"number": "628222", "name": "Budi"}, {"number": "", "name": "Sinta"}]}]
+case = q.find(run(T(11, 9, 10)), "A1")
+check("member match -> that number", q.admin_mention(case, "111-1@g.us") == "628111")
+fake.setup[0]["members"].append({"number": "628333", "name": "Sinta Lestari"})
+check("two members match -> no tag", q.admin_mention(case, "111-1@g.us") is None)
+fake.setup[0]["members"] = [{"number": "628222", "name": "Budi"}]
+check("no member matches -> no tag", q.admin_mention(case, "111-1@g.us") is None)
+check("a known admin number wins", q.admin_mention({**case, "adminNumber": "6281299"}, "111-1@g.us") == "6281299")
+def _down():
+    raise q.ApiError("tidak bisa dihubungi")
+q.gateway_setup = _down
+check("gateway down -> no tag, no error", q.admin_mention(case, "111-1@g.us") is None)
+fake = fresh()
+fake.reqs["t2"] = request("t2")
+fake.reqs["t2"]["booking"]["startAt"] = iso(T(14, 8))
+fake.setup = [{"jid": "111-1@g.us", "name": "Daily Dose SBY - ADM", "members": [{"number": "628111", "name": "Sinta"}]}]
+run(T(11, 10, 0))
+review(fake, "A1", T(11, 10, 7), rec="TANYA_ADMIN", question="Tamu kedua member baru?")
+run(T(11, 10, 10))
+check("Claude's question tags the matched admin", fake.group == [("111-1@g.us", "A1: Tamu kedua member baru?")] and fake.mentions == [["628111"]])
+
+# The Apps Script's call: /api/lorium/approval-message
+web_stub = _mod("web")
+web_stub.ctx = types.SimpleNamespace(env={}, status="200 OK")
+web_stub.header = lambda k, v: None
+web_stub.body = b"{}"
+web_stub.data = lambda: web_stub.body
+sys.modules.setdefault("agent", types.ModuleType("agent"))
+sys.modules["agent"].lrm_approvals = q
+sys.modules["agent.lrm_approvals"] = q
+import json  # noqa: E402
+import lrm_approval_webhook_api as hook  # noqa: E402
+TOKEN = "x" * 30
+
+
+def post(body, token=TOKEN, addr="203.0.113.9"):
+    web_stub.ctx = types.SimpleNamespace(env={"HTTP_X_LRM_TOKEN": token, "REMOTE_ADDR": addr}, status="200 OK")
+    web_stub.body = json.dumps(body).encode()
+    out = hook.LrmApprovalWebhookHandler().POST()
+    return web_stub.ctx.status, json.loads(out)
+
+
+calls = []
+real_check = q.check_code
+q.check_code = lambda code, now=None: calls.append(code) or {"sent": False, "reason": "stub"}
+os.environ.pop("LRMAGENT_APPROVAL_WEBHOOK_TOKEN", None)
+check("webhook: no token configured -> 404", post({"kode": "A1"})[0].startswith("404") and calls == [])
+os.environ["LRMAGENT_APPROVAL_WEBHOOK_TOKEN"] = "short-token-123"
+check("webhook: token under 24 characters -> 404", post({"kode": "A1"}, token="short-token-123")[0].startswith("404") and calls == [])
+os.environ["LRMAGENT_APPROVAL_WEBHOOK_TOKEN"] = TOKEN
+check("webhook: wrong token -> 401", post({"kode": "A1"}, token="y" * 30)[0].startswith("401") and calls == [])
+for _ in range(9):
+    post({"kode": "A1"}, token="y" * 30)
+check("webhook: 10 wrong tokens -> 429, even with the right one", post({"kode": "A1"})[0].startswith("429") and calls == [])
+check("webhook: another client is not throttled", post({"kode": "a1"}, addr="198.51.100.7")[0].startswith("200") and calls == ["A1"])
+q.check_code = real_check
+
+fake = fresh()
+fake.reqs["w1"] = request("w1")
+fake.reqs["w1"]["booking"]["startAt"] = iso(T(14, 8))
+run(T(11, 10, 0))
+review(fake, "A1", T(11, 10, 7), rec="TANYA_ADMIN", question="Tamu kedua member baru atau lama?")
+status, out = post({"kode": "A1", "jenis": "tanya", "teks": "Langsung approve saja", "fileId": "c-A1-1"}, addr="192.0.2.1")
+check("webhook: right token -> the code is checked at once", status.startswith("200") and out == {"ok": True, "sent": True, "reason": "sent question"})
+check("webhook: the text comes from Drive, never from the request", fake.group == [("111-1@g.us", "A1: Tamu kedua member baru atau lama?")])
+check("webhook: the case asks the admin, logged", q.find(q.load(), "A1")["status"] == "asking_admin")
+run(T(11, 10, 10))
+check("webhook: the 5-minute round does not send it again", len(fake.group) == 1)
+status, out = post({"kode": "A1", "jenis": "tanya"}, addr="192.0.2.1")
+check("webhook: called again -> not sent twice", out["sent"] is False and len(fake.group) == 1)
+status, out = post({"kode": "A77", "jenis": "tanya", "teks": "x"}, addr="192.0.2.1")
+check("webhook: unknown code -> 2xx, sent false", status.startswith("200") and out["ok"] is True and out["sent"] is False and "A77" in out["reason"])
+status, out = post({"jenis": "info"}, addr="192.0.2.1")
+check("webhook: no code -> 2xx, sent false", status.startswith("200") and out["sent"] is False)
+fake.reqs["w1"]["status"] = "approved"
+run(T(11, 10, 30))
+status, out = post({"kode": "A1"}, addr="192.0.2.1")
+check("webhook: closed code -> 2xx, sent false", status.startswith("200") and out["sent"] is False and "closed" in out["reason"])
+fake = fresh()
+fake.reqs["w2"] = request("w2")
+fake.reqs["w2"]["booking"]["startAt"] = iso(T(14, 8))
+run(T(11, 10, 0))
+review(fake, "A1", T(11, 10, 7), info="Member datang 10 menit lebih awal.")
+status, out = post({"kode": "A1", "jenis": "info"}, addr="192.0.2.1")
+check("webhook: info sent, case unchanged", out["sent"] is True and fake.group == [("111-1@g.us", "A1: Member datang 10 menit lebih awal.")]
+      and q.find(q.load(), "A1")["status"] == "ready")
+review(fake, "A1", T(11, 10, 9), rec="TANYA_ADMIN", question="x", versi="0ld00000")
+fake.claude["A1 - claude"]["id"] = "c-A1-1b"
+status, out = post({"kode": "A1"}, addr="192.0.2.1")
+check("webhook: a review of an older file version is not used", out["sent"] is False and len(fake.group) == 1)
 
 # Tool: only Lorium's group chats
 sys.modules.setdefault("agent", types.ModuleType("agent"))

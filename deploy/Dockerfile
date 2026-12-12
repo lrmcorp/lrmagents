@@ -43,6 +43,7 @@ COPY deploy/agent-tools/lrm_skills.py /app/agent/lrm_skills.py
 COPY deploy/agent-tools/lrm_memory.py /app/agent/lrm_memory.py
 COPY deploy/agent-tools/lrm_approvals.py /app/agent/lrm_approvals.py
 COPY deploy/agent-tools/lrm_approvals_api.py /app/channel/web/api/lrm_approvals.py
+COPY deploy/agent-tools/lrm_approval_webhook_api.py /app/channel/web/api/lrm_approval_webhook.py
 COPY deploy/agent-tools/approval_queue /app/agent/tools/approval_queue/
 COPY deploy/agent-tools/google_tool /app/agent/tools/google_tool/
 COPY deploy/agent-tools/whatsapp_tool /app/agent/tools/whatsapp_tool/

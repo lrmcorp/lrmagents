@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
   approvalReply, batchable, isOwnChat, mediaKind, PairingBook, chunks, decide, normalizeSettings, senderPhone, toWhatsApp,
-  buildMentionPayload, MAX_MENTIONS, deliveryKey, mentionsIn } from '../src/policy.js';
+  buildMentionPayload, MAX_MENTIONS, deliveryKey, mentionsIn, quotedApprovalCode } from '../src/policy.js';
 
 const ME = ['6280000000001:7@s.whatsapp.net', '99999@lid'];
 const dm = (from, text, extra = {}) => ({
@@ -261,4 +261,13 @@ test('deliveryKey: tag list matters, order and formatting do not', () => {
   assert.equal(deliveryKey('a', 'g@g.us', 'Report', ['+62 811-1111-1111', '6282222222222']),
     deliveryKey('a', 'g@g.us', 'Report', ['6282222222222', '6281111111111', '6281111111111']));
   assert.notEqual(deliveryKey('a', 'g@g.us', 'Report', ['6281111111111']), deliveryKey('a', 'g@g.us', 'Report', ['6282222222222']));
+});
+
+test('a reply to Lorium\'s Approval Queue message carries its code', () => {
+  const reply = (participant, quoted) => ({ extendedTextMessage: { text: 'member lama', contextInfo: { participant, quotedMessage: { conversation: quoted } } } });
+  assert.equal(quotedApprovalCode(reply('6280000000001@s.whatsapp.net', 'A5: Mohon konfirmasi, tamu kedua member lama?\n\ncc @628123'), ME), 'A5');
+  assert.equal(quotedApprovalCode(reply('99999@lid', 'a12 : Info'), ME), 'A12');
+  assert.equal(quotedApprovalCode(reply('6281234@s.whatsapp.net', 'A5: dari admin lain'), ME), '');
+  assert.equal(quotedApprovalCode(reply('6280000000001@s.whatsapp.net', 'Laporan harian A5'), ME), '');
+  assert.equal(quotedApprovalCode({ conversation: 'A5: tanpa balasan' }, ME), '');
 });

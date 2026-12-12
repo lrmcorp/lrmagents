@@ -148,6 +148,16 @@ export function addressesMe(message, myJids) {
   return Boolean(ctx.participant && mine.has(bare(ctx.participant)));
 }
 
+// The approval code of Lorium's own message ("A12: ...") that this message replies to, or ''.
+export function quotedApprovalCode(message, myJids) {
+  const ctx = contextInfo(message);
+  if (!ctx?.quotedMessage || !ctx.participant) return '';
+  const mine = new Set(myJids.filter(Boolean).map(bareJid));
+  if (!mine.has(bareJid(ctx.participant))) return '';
+  const m = /^\s*(A\d{1,4})\s*:/i.exec(messageText(ctx.quotedMessage));
+  return m ? m[1].toUpperCase() : '';
+}
+
 export function removeMentions(text, myJids) {
   let out = text;
   for (const jid of myJids.filter(Boolean)) out = out.replaceAll(`@${jid.split('@')[0].split(':')[0]}`, '');

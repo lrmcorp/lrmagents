@@ -8,8 +8,10 @@ only the ones ready for OK; after the owner's own OK it approves them in the Dai
   ALWAYS-OWNER (refund, late cancel, membership changes, ...) -> "decision".
 - Every code has one text file in Drive (folder LRMAGENT_DRIVE_FOLDER / Approvals), rewritten as it moves.
   A separate Claude reviewer reads those files and writes "<code> - claude[ - vN]" into LRMAGENT_CLAUDE_FOLDER;
-  read_claude() picks those up every 5 minutes. A review is data: it can hold a case back, move it to
-  "Perlu keputusan Anda" or put its question to the admin group, never approve or reject.
+  read_claude() picks those up every 5 minutes, or at once when the owner's Apps Script calls
+  /api/lorium/approval-message (check_code()). A review is data: it can hold a case back, move it to
+  "Perlu keputusan Anda", put its question (PERTANYAAN_ADMIN_WA) or a note (INFO_KE_GRUP_WA) to the
+  admin group, never approve or reject.
 - The owner gets one digest per branch per wave (Siap OK / Perlu keputusan Anda / Sedang ditanyakan ke admin),
   each case held up to 70 minutes for Claude's review; a class under 12 hours away goes out at once.
 - The owner answers in their own WhatsApp chat ("OK semua", "OK A12 A13", "TOLAK A14 alasan",
@@ -1055,9 +1057,10 @@ def tick(state, now, groups=None):
 # Claude's reviews (Drive folder LRMAGENT_CLAUDE_FOLDER). The files are data: they never approve or reject.
 
 _CLAUDE_NAME = re.compile(r"(?i)^\s*(A\d{1,4})\s*-\s*claude(?:\s*-\s*v\s*(\d+))?\s*(?:\.(?:txt|md))?\s*$")
-_CLAUDE_KEYS = {"KODE": "code", "VERSI_FILE_LORIUM": "forVersion", "REKOMENDASI_CLAUDE": "rec", "SETUJU_DENGAN_LORIUM": "agree",
-                "TEMUAN": "findings", "PERTANYAAN_ADMIN_WA": "question", "RINGKASAN_UNTUK_REYNER": "summary", "DITINJAU": "reviewedAt"}
-_CLAUDE_MULTI = ("findings", "question")
+_CLAUDE_KEYS = {"KODE": "code", "CABANG": "branch", "VERSI_FILE_LORIUM": "forVersion", "REKOMENDASI_CLAUDE": "rec", "SETUJU_DENGAN_LORIUM": "agree",
+                "TEMUAN": "findings", "PERTANYAAN_ADMIN_WA": "question", "INFO_KE_GRUP_WA": "info",
+                "RINGKASAN_UNTUK_REYNER": "summary", "DITINJAU": "reviewedAt"}
+_CLAUDE_MULTI = ("findings", "question", "info")
 _CLAUDE_RECS = ("OK", "TOLAK", "TANYA_ADMIN", "KEPUTUSAN_OWNER")
 _EMPTY = re.compile(r"(?i)^[\s\-.()]*(kosong|tidak ada|tdk ada|none|n/?a|nihil)?[\s\-.()]*$")
 _LINK = re.compile(r"(?i)https?://|www\.|\b[a-z0-9-]+(?:\.[a-z0-9-]+)*\.(?:com|id|net|org|io|ly|me|app|link|co|xyz|site|info|biz|gl)\b")
@@ -1095,18 +1098,21 @@ def parse_claude(text):
     return out
 
 
-def read_claude(state, now):
+def read_claude(state, now, only=None):
     """List the Claude folder, read each open code's newest reply when it changed, keep it if it reviewed the
-    file as it is now. Returns the number of reviews taken."""
+    file as it is now. only: one code, for the Apps Script's "check now". Returns the number of reviews
+    taken, or None when Drive is not signed in."""
     files = claude_files()
     if files is None:
-        return 0
+        return None
     best = {}
     for f in files:
         m = _CLAUDE_NAME.match(str(f.get("name") or ""))
         if not m:
             continue
         code, ver = m.group(1).upper(), int(m.group(2) or 1)
+        if only and code != only:
+            continue
         case = find(state, code)
         if not case or case["status"] not in OPEN:
             continue
@@ -1132,14 +1138,14 @@ def read_claude(state, now):
         take_review(state, case, review, ver, f, now)
         taken += 1
     for code in list(seen):
-        if code not in best:
+        if code not in best and (not only or code == only):
             seen.pop(code)
     return taken
 
 
 def take_review(state, case, review, ver, f, now):
     case["claude"] = {"version": ver, "rec": review["rec"], "agree": review["agree"], "findings": scrub(review.get("findings", ""))[:600],
-                      "question": review.get("question", ""), "summary": scrub(" ".join(review.get("summary", "").split()))[:300],
+                      "question": review.get("question", ""), "info": review.get("info", ""), "summary": scrub(" ".join(review.get("summary", "").split()))[:300],
                       "reviewedAt": review.get("reviewedAt", ""), "fileId": f.get("id"), "forVersion": review["forVersion"]}
     _log(case, now, f"Tinjauan Claude v{ver} (Versi {review['forVersion']}): {review['rec'] or '-'}, setuju dengan Lorium: {review['agree'] or '-'}")
     if case["status"] == "sent" and placement(case) == "decide" and not case["claude"]["question"]:
@@ -1150,40 +1156,126 @@ def take_review(state, case, review, ver, f, now):
         _log(case, now, "Dikeluarkan dari Siap OK: Claude tidak menyarankan OK")
 
 
-def ask_for_claude(state, case, now, groups=None):
-    """Claude's PERTANYAAN_ADMIN_WA to the branch admin group, once per file version, never to the owner."""
+def gateway_setup():
+    """Lorium's groups with their members ({jid, name, members: [{number, name}]}) from the gateway."""
+    return (_gateway(f"/whatsapp/internal/setup?agent={urllib.parse.quote(AGENT)}", None) or {}).get("groups") or []
+
+
+def admin_mention(case, jid):
+    """The number to tag with Claude's message: the admin's known number, else the one group member whose
+    WhatsApp name matches the request's "requested by" name. Several matches or none: no tag."""
+    if case.get("adminNumber"):
+        return case["adminNumber"]
+    name = _g(case.get("request"), "requestedBy", "name") or case.get("admin") or ""
+    if not norm(name):
+        return None
+    try:
+        group = next((g for g in gateway_setup() if g.get("jid") == jid), None)
+    except Exception as e:  # noqa: BLE001 - the message still goes out, untagged
+        logger.info(f"[Approvals] group members not read for a tag: {type(e).__name__}")
+        return None
+    numbers = {re.sub(r"\D", "", str(m.get("number") or "")) for m in (group or {}).get("members") or []
+               if isinstance(m, dict) and same_words(m.get("name"), name)}
+    numbers.discard("")
+    return numbers.pop() if len(numbers) == 1 else None
+
+
+# PERTANYAAN_ADMIN_WA waits for the admin's answer; INFO_KE_GRUP_WA is a note that changes nothing.
+_TO_GROUP = {"question": ("claudeAsked", "Pertanyaan Claude", "pertanyaan Claude"),
+             "info": ("claudeInfo", "Info Claude", "info Claude")}
+
+
+def claude_to_group(state, case, now, groups=None, field="question"):
+    """Claude's text for the branch admin group, verbatim, once per file version, never to the owner.
+    Returns (sent, why not)."""
     c = claude_review(case)
-    if not c or not c.get("question") or case["status"] not in OPEN or case["status"] == "owner_asked":
-        return
-    asked = case.setdefault("claudeAsked", [])
-    if any(a.get("forVersion") == c["forVersion"] for a in asked):
-        return
+    if not c or not c.get(field):
+        return False, f"no {field}"
+    if case["status"] not in OPEN or (field == "question" and case["status"] == "owner_asked"):
+        return False, f"case is {case['status']}"
+    key, label, lower = _TO_GROUP[field]
+    done = case.setdefault(key, [])
+    if any(a.get("forVersion") == c["forVersion"] for a in done):
+        return False, "already handled for this file version"
     code = case["code"]
-    text = "\n".join(line.rstrip() for line in c["question"].strip().split("\n"))
+    text = "\n".join(line.rstrip() for line in c[field].strip().split("\n"))
     if len(text) > QUESTION_MAX:
         text = text[:QUESTION_MAX].rsplit(" ", 1)[0].rstrip() + " ..."
     record = {"forVersion": c["forVersion"], "claudeVersion": c.get("version"), "at": now}
-    if any(a.get("text") == text for a in asked):
-        asked.append({**record, "skipped": "sama dengan pertanyaan sebelumnya"})
-        _log(case, now, f"Pertanyaan Claude v{c.get('version')} sama dengan yang sudah dikirim, tidak dikirim lagi")
-        return
+    if any(a.get("text") == text for a in done):
+        done.append({**record, "skipped": "sama dengan pesan sebelumnya"})
+        _log(case, now, f"{label} v{c.get('version')} sama dengan yang sudah dikirim, tidak dikirim lagi")
+        return False, "same text as before"
     if _LINK.search(text):
-        asked.append({**record, "skipped": "berisi tautan"})
-        _log(case, now, f"Pertanyaan Claude v{c.get('version')} berisi tautan, tidak dikirim ke grup admin")
-        send_owner(f"Approval Queue: pertanyaan Claude untuk {code} ({short_branch(case['branch'])}) berisi tautan, "
+        done.append({**record, "skipped": "berisi tautan"})
+        _log(case, now, f"{label} v{c.get('version')} berisi tautan, tidak dikirim ke grup admin")
+        send_owner(f"Approval Queue: {lower} untuk {code} ({short_branch(case['branch'])}) berisi tautan, "
                    f"jadi tidak dikirim ke grup admin. Isinya ada di file {code} - claude di Drive.")
-        return
+        return False, "contains a link; the owner was told"
     jid = group_for(case["branch"], groups)
     if not jid:
-        asked.append({**record, "skipped": "grup admin tidak ditemukan"})
-        _log(case, now, f"Pertanyaan Claude v{c.get('version')} tidak dikirim: grup admin cabang tidak ditemukan")
-        return
+        done.append({**record, "skipped": "grup admin tidak ditemukan"})
+        _log(case, now, f"{label} v{c.get('version')} tidak dikirim: grup admin cabang tidak ditemukan")
+        return False, "branch admin group not found"
     message = text if re.search(rf"(?i)\b{code}\b", text) else f"{code}: {text}"
-    send_group(jid, message, [case["adminNumber"]] if case.get("adminNumber") else None)
-    asked.append({**record, "text": text})
-    case.update(status="asking_admin", question=message, questionSentAt=now, askedAt=now, askedBy="claude")
-    case.setdefault("qa", []).append({"from": "claude", "q": message, "at": now})
-    _log(case, now, f"Pertanyaan Claude v{c.get('version')} (Versi {c['forVersion']}) dikirim ke grup admin")
+    tag = admin_mention(case, jid)
+    send_group(jid, message, [tag] if tag else None)
+    done.append({**record, "text": text})
+    if field == "question":
+        case.update(status="asking_admin", question=message, questionSentAt=now, askedAt=now, askedBy="claude")
+        case.setdefault("qa", []).append({"from": "claude", "q": message, "at": now})
+    _log(case, now, f"{label} v{c.get('version')} (Versi {c['forVersion']}) dikirim ke grup admin" + (" dengan tag admin" if tag else ""))
+    return True, ""
+
+
+def ask_for_claude(state, case, now, groups=None):
+    claude_to_group(state, case, now, groups, "info")
+    claude_to_group(state, case, now, groups, "question")
+
+
+def check_code(code, now=None):
+    """The Apps Script saw a new or changed Claude file for this code: read it from Drive now (same rules as
+    the 5-minute round) and send its group text. The posted text is never used.
+    Returns {"sent": bool, "reason": str}."""
+    now = now or time.time()
+    code = str(code or "").strip().upper()
+    if not re.fullmatch(r"A\d{1,4}", code):
+        return {"sent": False, "reason": "not an approval code"}
+    with _lock:
+        state = load()
+        case = find(state, code)
+        if not case:
+            return {"sent": False, "reason": f"{code} is not in the queue"}
+        if case["status"] not in OPEN:
+            return {"sent": False, "reason": f"{code} is closed ({case['status']})"}
+        if state.get("held"):
+            return {"sent": False, "reason": "the queue is on hold"}
+        track_version(case, now)
+        try:
+            taken = read_claude(state, now, only=code)
+        except Exception as e:  # noqa: BLE001 - the 5-minute round tries again
+            logger.warning(f"[Approvals] Claude file for {code} not read: {type(e).__name__}: {str(e)[:200]}")
+            save(state)
+            return {"sent": False, "reason": f"Drive read failed ({type(e).__name__})"}
+        if taken is None:
+            save(state)
+            return {"sent": False, "reason": "Drive is not signed in on LRMagent"}
+        if not claude_review(case):
+            save(state)
+            return {"sent": False, "reason": f"no Claude review for the current file version ({file_version(case)})"}
+        sent, why = [], []
+        for field in ("info", "question"):
+            try:
+                ok, reason = claude_to_group(state, case, now, None, field)
+            except Exception as e:  # noqa: BLE001 - nothing recorded, so the next round sends it
+                ok, reason = False, f"WhatsApp send failed ({type(e).__name__})"
+            (sent if ok else why).append(field if ok else f"{field}: {reason}")
+        try:
+            sync_drive(state)
+        except Exception as e:  # noqa: BLE001
+            logger.warning(f"[Approvals] Drive log failed: {str(e)[:200]}")
+        save(state)
+    return {"sent": bool(sent), "reason": ("sent " + " and ".join(sent)) if sent else "; ".join(why)}
 
 
 def sync_drive(state):
