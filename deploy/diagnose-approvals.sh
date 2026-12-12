@@ -16,5 +16,15 @@ try:
     print("branches seen:", dict(collections.Counter((i.get("branch") or {}).get("name") for i in items)))
 except Exception as e:
     print("api call failed:", type(e).__name__, str(e)[:200])
+try:
+    st = a.load()
+    print("test mode:", a.TEST_MODE, "| cases:", len(st.get("cases", {})))
+    for c in sorted(st.get("cases", {}).values(), key=lambda c: c.get("createdAt", 0)):
+        asked = [x for x in c.get("claudeAsked", []) if not x.get("skipped")]
+        print(f"- {c.get('code')} | {c.get('branch')} | {c.get('status')} | claude asked to group: {len(asked)} | test shown: {len(c.get('testSent', []))}")
+        for line in (c.get("log") or [])[-3:]:
+            print("    ", str(line)[:160])
+except Exception as e:
+    print("state read failed:", type(e).__name__, str(e)[:200])
 PY
 sudo -n docker compose -f deploy/compose.yaml logs --no-color --since 6h cowagent 2>&1 | grep -E '\[Approvals\]' | cut -c1-240 | tail -15
