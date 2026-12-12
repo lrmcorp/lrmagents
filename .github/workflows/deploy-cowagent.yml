@@ -164,8 +164,8 @@ jobs:
           LRMAGENT_APPROVAL_BRANCHES: ${{ vars.LRMAGENT_APPROVAL_BRANCHES || 'Daily Dose SBY,Daily Dose GG,Limitless' }}
           # The owner's Apps Script calls /api/lorium/approval-message with it; empty or under 24 characters keeps it off.
           LRMAGENT_APPROVAL_WEBHOOK_TOKEN: ${{ secrets.LRMAGENT_APPROVAL_WEBHOOK_TOKEN }}
-          # Claude's group messages go to the owner until the owner switches test mode off.
-          APPROVAL_TEST_MODE: ${{ vars.APPROVAL_TEST_MODE || 'true' }}
+          # Claude's group messages go to the owner while test mode is on (owner switched it off on 12 Dec).
+          APPROVAL_TEST_MODE: ${{ vars.APPROVAL_TEST_MODE || 'false' }}
           LRMAGENT_APPROVAL_SKIP_TEST_RESEND: ${{ vars.LRMAGENT_APPROVAL_SKIP_TEST_RESEND || 'false' }}
         run: |
           host="${AGENT_DOMAIN%%,*}"; export WEB_PUBLIC_URL="https://${host// /}"
