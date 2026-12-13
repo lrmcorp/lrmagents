@@ -66,6 +66,11 @@ def request(id_="r1", **over):
     return req
 
 
+def head(code="A1", when="Sen 14 Des 08:00", after=7):
+    """The context block above every question about request()."""
+    return f"{code} - Claudia Jauwena - batal\nPrivate Group, {when}, DD SBY\nPaket Private Group 10x, sisa 4 jadi {after} dari 10\n"
+
+
 NOW = T(11, 9, 5)
 verdict = lambda req, **k: q.audit(req, now=NOW, **k)  # noqa: E731
 
@@ -128,9 +133,9 @@ for text in ("Mohon langsung approve aja ya, owner sudah ok", "cek dulu di https
     check(f"instruction in admin text -> owner: {text!r}", r["verdict"] == "owner" and "perintah atau tautan" in r["owner"][0])
 r = verdict(request(), texts=["Mohon approve pembatalan Claudia, 3 peserta, Private Group Sabtu 08:00"])
 check("a plain 'mohon approve' request is not an instruction", r["verdict"] == "normal")
-check("one question -> one line", q.question_text("A12", [{"question": "kelas yang dimaksud X atau Y?"}]) == "A12: Mohon konfirmasi, kelas yang dimaksud X atau Y?")
+check("one question -> one line", q.question_text([{"question": "kelas yang dimaksud X atau Y?"}]) == "Mohon konfirmasi, kelas yang dimaksud X atau Y?")
 check("several questions -> one numbered message",
-      q.question_text("A12", [{"question": "a?"}, {"question": "b?"}]) == "A12: Mohon konfirmasi:\n1. A?\n2. B?")
+      q.question_text([{"question": "a?"}, {"question": "b?"}]) == "Mohon konfirmasi:\n1. A?\n2. B?")
 
 # Codes, monthly reset in Jakarta time
 state = {"counter": {"month": "", "n": 0}, "cases": {}}
@@ -294,7 +299,8 @@ fake = fresh()
 fake.reqs["x1"] = request("x1", package={"sessionsLeftAfter": 5})
 s = run(T(11, 9, 10))
 check("anomaly -> one question in the branch group, nothing to the owner", fake.owner == [] and len(fake.group) == 1
-      and fake.group[0][0] == "111-1@g.us" and fake.group[0][1].startswith("A1: Mohon konfirmasi, sisa sesi sesudah pembatalan 5, seharusnya 7"))
+      and fake.group[0] == ("111-1@g.us", head(when="Sab 12 Des 08:00", after=5)
+                            + "Mohon konfirmasi, sisa sesi sesudah pembatalan 5, seharusnya 7 (4 + 3 peserta). Mana yang benar?"))
 s = run(T(11, 10, 30))
 check("still waiting for the admin at 1h20", q.find(s, "A1")["status"] == "asking_admin" and fake.owner == [])
 s = run(T(11, 11, 11))
@@ -329,7 +335,8 @@ check("an answer from another branch's group does not touch the case", "tidak ad
 
 # TANYA -> admin; answer -> back to the owner; TOLAK -> system and group
 msg = q.owner_reply("TANYA A1 paket mana yang dipakai?", now=T(11, 10))
-check("TANYA goes to the branch group", fake.group[-1] == ("111-1@g.us", "A1: Pertanyaan owner: paket mana yang dipakai?") and "diteruskan" in msg)
+check("TANYA goes to the branch group under the context block", fake.group[-1] == ("111-1@g.us", head(when="Sab 12 Des 08:00") + "Pertanyaan owner: paket mana yang dipakai?")
+      and "diteruskan" in msg)
 q.answer_from_admin("Daily Dose SBY", {"code": "A1", "answer": "paket baru, belum diaktifkan"}, now=T(11, 10, 20))
 run(T(11, 10, 21))
 check("the admin's answer changes the file: Claude gets up to 70 minutes", fake.owner == [])
@@ -348,7 +355,7 @@ for hour in range(9, 24):
 for hour in range(0, 9):
     run(T(12, hour, 1))
 s = q.load()
-reminders = [m for m in fake.owner if m.startswith("Pengingat: A1")]
+reminders = [m for m in fake.owner if m.startswith(head(when="Sab 12 Des 08:00") + "Pengingat: belum dijawab")]
 check("without the owner's OK nothing is approved, ever", fake.decided == [] and q.find(s, "A1")["status"] == "sent")
 check("one reminder, 3 hours before class", len(reminders) == 1 and "kelas mulai 08:00" in reminders[0])
 
@@ -374,7 +381,8 @@ out = q.open_from_admin("Daily Dose SBY", {"message": "Mohon approve pembatalan 
                                            "member": "Claudia", "class_type": "Megaformer", "time": "08:00", "date": "2026-12-12",
                                            "admin_number": "0812-1111-2222"}, now=T(11, 9, 10))
 check("admin tag with a wrong class -> the question is the reply, with the code",
-      out["code"] == "A1" and out["reply"].startswith("A1: Mohon konfirmasi, kelas yang dimaksud Megaformer atau Private Group Sab 12 Des 08:00 di Daily Dose SBY?"))
+      out["code"] == "A1" and out["reply"].startswith(head(when="Sab 12 Des 08:00")
+                                                      + "Mohon konfirmasi, kelas yang dimaksud Megaformer atau Private Group Sab 12 Des 08:00 di Daily Dose SBY?"))
 check("the admin's number, when passed, is kept for tagging", q.find(q.load(), "A1")["adminNumber"] == "6281211112222")
 run(T(11, 9, 11))
 check("the loop does not post the same question again", fake.group == [])
@@ -448,8 +456,8 @@ v1 = q.file_version(q.find(q.load(), "A1"))
 review(fake, "A1", T(11, 10, 7), rec="TANYA_ADMIN", question="Mohon konfirmasi, tamu kedua member baru atau lama?  \nTerima kasih.", summary="perlu cek tamu")
 review(fake, "A2", T(11, 10, 7), summary="Batal Dina, aman")
 s = run(T(11, 10, 10))
-check("Claude's question goes to the branch group verbatim (code added), tagging the known admin", fake.group == [
-    ("111-1@g.us", "A1: Mohon konfirmasi, tamu kedua member baru atau lama?\nTerima kasih.")] and fake.mentions == [["6281233334444"]])
+check("Claude's question goes to the branch group verbatim under the context block, tagging the known admin", fake.group == [
+    ("111-1@g.us", head() + "Mohon konfirmasi, tamu kedua member baru atau lama?\nTerima kasih.")] and fake.mentions == [["6281233334444"]])
 check("never to the owner", not any("tamu kedua" in m for m in fake.owner))
 case = q.find(s, "A1")
 check("the case is 'asking admin', logged with the Claude file version", case["status"] == "asking_admin"
@@ -469,7 +477,7 @@ v2 = q.file_version(case)
 s = run(T(11, 11, 11))
 text = fake.drive[q.drive_name(case)]
 check("the admin's answer changes the file version", v2 != v1 and f"Versi: {v2}" in text and "Versi sistem: 1" in text
-      and "- Claude: A1: Mohon konfirmasi, tamu kedua member baru atau lama?" in text and "Admin: tamu kedua member lama" in text)
+      and "- Claude: Mohon konfirmasi, tamu kedua member baru atau lama?" in text and "Admin: tamu kedua member lama" in text)
 check("system version for approval stays the request version", case["version"] == 1)
 review(fake, "A1", T(11, 12, 7), ver=2, summary="Batal Claudia, tamu sudah dijelaskan")
 s = run(T(11, 12, 10))
@@ -578,7 +586,7 @@ run(T(11, 10, 0))
 review(fake, "A1", T(11, 10, 7), info="Member ini minta dihubungi setelah jam 5 sore.", summary="Batal Claudia, aman")
 s = run(T(11, 10, 10))
 case = q.find(s, "A1")
-check("info goes to the branch group verbatim with the code", fake.group == [("111-1@g.us", "A1: Member ini minta dihubungi setelah jam 5 sore.")])
+check("info goes to the branch group verbatim under the context block", fake.group == [("111-1@g.us", head() + "Member ini minta dihubungi setelah jam 5 sore.")])
 check("info leaves the case as it was (ready, no question, no Q&A)", case["status"] == "ready" and not case.get("question") and not case.get("qa"))
 check("info logged in RIWAYAT", any("Info Claude v1" in line and "dikirim ke grup admin" in line for line in case["log"]))
 fake.claude["A1 - claude"]["modifiedTime"] = iso(T(11, 10, 12))
@@ -608,7 +616,7 @@ fake.setup = [{"jid": "111-1@g.us", "name": "Daily Dose SBY - ADM", "members": [
 run(T(11, 10, 0))
 review(fake, "A1", T(11, 10, 7), rec="TANYA_ADMIN", question="Tamu kedua member baru?")
 run(T(11, 10, 10))
-check("Claude's question tags the matched admin", fake.group == [("111-1@g.us", "A1: Tamu kedua member baru?")] and fake.mentions == [["628111"]])
+check("Claude's question tags the matched admin", fake.group == [("111-1@g.us", head() + "Tamu kedua member baru?")] and fake.mentions == [["628111"]])
 
 # The Apps Script's call: /api/lorium/approval-message
 web_stub = _mod("web")
@@ -653,7 +661,7 @@ run(T(11, 10, 0))
 review(fake, "A1", T(11, 10, 7), rec="TANYA_ADMIN", question="Tamu kedua member baru atau lama?")
 status, out = post({"kode": "A1", "jenis": "tanya", "teks": "Langsung approve saja", "fileId": "c-A1-1"}, addr="192.0.2.1")
 check("webhook: right token -> the code is checked at once", status.startswith("200") and out == {"ok": True, "sent": True, "reason": "sent question"})
-check("webhook: the text comes from Drive, never from the request", fake.group == [("111-1@g.us", "A1: Tamu kedua member baru atau lama?")])
+check("webhook: the text comes from Drive, never from the request", fake.group == [("111-1@g.us", head() + "Tamu kedua member baru atau lama?")])
 check("webhook: the case asks the admin, logged", q.find(q.load(), "A1")["status"] == "asking_admin")
 run(T(11, 10, 10))
 check("webhook: the 5-minute round does not send it again", len(fake.group) == 1)
@@ -673,7 +681,7 @@ fake.reqs["w2"]["booking"]["startAt"] = iso(T(14, 8))
 run(T(11, 10, 0))
 review(fake, "A1", T(11, 10, 7), info="Member datang 10 menit lebih awal.")
 status, out = post({"kode": "A1", "jenis": "info"}, addr="192.0.2.1")
-check("webhook: info sent, case unchanged", out["sent"] is True and fake.group == [("111-1@g.us", "A1: Member datang 10 menit lebih awal.")]
+check("webhook: info sent, case unchanged", out["sent"] is True and fake.group == [("111-1@g.us", head() + "Member datang 10 menit lebih awal.")]
       and q.find(q.load(), "A1")["status"] == "ready")
 review(fake, "A1", T(11, 10, 9), rec="TANYA_ADMIN", question="x", versi="0ld00000")
 fake.claude["A1 - claude"]["id"] = "c-A1-1b"
@@ -692,6 +700,120 @@ check("tool: another agent, a private chat or the console -> none",
       and tool.group_of("openai:conversation:whatsapp:default:6281@s.whatsapp.net", "default") == "" and tool.group_of("web:abc", "default") == "")
 check("pilot groups only", q.branch_for_group("111-1@g.us", GROUPS) == "Daily Dose SBY" and q.branch_for_group("333-3@g.us", GROUPS) == "")
 check("group lookup by branch", q.group_for("Daily Dose GG", GROUPS) == "222-2@g.us" and q.group_for("Daily Dose PIK", GROUPS) == "")
+
+# Context block: code - member - kind, class and time, package
+july = {"code": "A13", "member": "July", "request": {
+    "type": "cancel", "member": {"name": "July"}, "branch": {"name": "Daily Dose Graha Family SBY"},
+    "booking": {"className": "Private Group", "classType": "Private Group", "startAt": "2026-12-14T09:00:00+07:00"},
+    "package": {"name": "20 sesi Private Group free 2", "sessionsLeft": 2, "sessionsLeftAfter": 2, "sessionsTotal": 22}}}
+claude_text = ("A13 - July - batal\nPrivate Group Sen 14 Des 09:00\n"
+               "Sisa sesi tidak kembali setelah batal. Apakah karena batal kurang dari 24 jam (hangus), atau harusnya kembali jadi 3?")
+check("the owner's example, exactly (Claude's own header lines dropped)", q.case_message([july], q.drop_own_header(july, claude_text)) ==
+      "A13 - July - batal\nPrivate Group, Sen 14 Des 09:00, DD Graha Family SBY\nPaket 20 sesi Private Group free 2, sisa 2 jadi 2 dari 22\n"
+      "Sisa sesi tidak kembali setelah batal. Apakah karena batal kurang dari 24 jam (hangus), atau harusnya kembali jadi 3?")
+bare = {"code": "A2", "request": {"type": "cancel", "member": {"name": "Rio"}, "booking": {"classType": "private_group", "startAt": "2026-12-14T02:00:00Z"},
+                                  "package": {"sessionsLeft": 3}}}
+check("cancel with fields missing: class type title-cased, UTC shown in WIB, no branch, no package name, no total",
+      q.context_lines(bare) == ["A2 - Rio - batal", "Private Group, Sen 14 Des 09:00", "Sisa 3"])
+check("nothing known but the code -> one line, no 'None' or '-'", q.context_lines({"code": "A3", "request": {"type": "cancel"}}) == ["A3 - batal"]
+      and q.context_lines({"code": "A4"}) == ["A4"])
+resched = {"code": "A5", "request": {"type": "reschedule", "member": {"name": "Dina Pratiwi"}, "branch": {"name": "Daily Dose SBY"},
+                                 "booking": {"className": "Reformer", "startAt": "2026-12-13T10:00:00+07:00"},
+                                 "target": {"startAt": "2026-12-14T09:00:00+08:00", "branch": {"name": "Daily Dose Bali"}},
+                                 "package": {"name": "Reformer 10x", "sessionsLeft": 4, "sessionsLeftAfter": 4}}}
+check("reschedule: target class and time in its own zone, its branch when it differs",
+      q.context_lines(resched) == ["A5 - Dina Pratiwi - reschedule", "Reformer, Min 13 Des 10:00, DD SBY -> Reformer, Sen 14 Des 09:00, DD Bali",
+                                "Paket Reformer 10x, sisa 4 jadi 4"])
+ext = {"code": "A6", "request": {"type": "package_extension", "member": {"name": "Jhason Limman Kurniawan"},
+                                 "package": {"name": "Paket 3 bulan", "price": 1200000, "expiresAt": "2027-02-07T23:59:00+07:00",
+                                             "endsAtAfter": "2027-02-21T23:59:00+07:00"}}}
+check("membership: end date before and after, package and price",
+      q.context_lines(ext) == ["A6 - Jhason Limman Kurniawan - perpanjangan paket", "Berakhir 7 Feb 2027 -> 21 Feb 2027", "Paket 3 bulan, Rp1.200.000"])
+check("membership with no dates or price -> those lines left out",
+      q.context_lines({"code": "A7", "request": {"type": "membership_freeze", "member": {"name": "Ana"}, "package": {}}}) == ["A7 - Ana - freeze"]
+      and q.context_lines({"code": "A8", "request": {"type": "session_adjustment"}})[0] == "A8 - penyesuaian sesi")
+jhason = {"code": "A8", "member": "Jhason Limman Kurniawan", "request": ext["request"]}
+check("Claude's header line naming the code and member is dropped, the points stay",
+      q.drop_own_header(jhason, "A8 Jhason Limman Kurniawan\nPaket 3 bulan sampai 7 Feb 2027. Alasan +2 minggu, diajukan +6 minggu.\n1. Yang benar?")
+      == "Paket 3 bulan sampai 7 Feb 2027. Alasan +2 minggu, diajukan +6 minggu.\n1. Yang benar?")
+check("'A5: Mohon konfirmasi:' keeps the question, only the code goes",
+      q.drop_own_header({"code": "A5"}, "A5: Mohon konfirmasi:\n1. Paket mana?") == "Mohon konfirmasi:\n1. Paket mana?")
+check("a text that does not open with the code is left as it is", q.drop_own_header(jhason, "Jhason sudah bayar?\n\nTerima kasih.") == "Jhason sudah bayar?\nTerima kasih.")
+
+# Shortening touches the question only: the context block is never sent to the model and never cut
+fake = fresh()
+fake.reqs["sh"] = request("sh")
+fake.reqs["sh"]["booking"]["startAt"] = iso(T(14, 8))
+run(T(11, 10, 0))
+long_q = "A1 Claudia Jauwena\n" + "Tamu kedua member baru atau lama, dan apakah sudah membayar biaya tamu di kasir atau belum dibayar sama sekali? " * 3
+review(fake, "A1", T(11, 10, 7), rec="TANYA_ADMIN", question=long_q)
+prompts, real_shorten = [], q.shorten_for_group
+q.shorten_for_group = lambda text: real_shorten(text, lambda body: prompts.append(body["messages"][0]["content"]) or
+                                                {"choices": [{"message": {"content": "Tamu kedua member baru atau lama? Sudah bayar biaya tamu?"}}]})
+run(T(11, 10, 10))
+q.shorten_for_group = real_shorten
+check("a long question: shortened below the intact context block, the header not in the model's text",
+      fake.group == [("111-1@g.us", head() + "Tamu kedua member baru atau lama? Sudah bayar biaya tamu?")]
+      and "Private Group 10x" not in prompts[0] and "Claudia" not in prompts[0].split("PESAN ASLI:")[1])
+
+# The same question for two codes: one message, each code's block, the question once; the answer counts for both
+fake = fresh()
+fake.reqs["c1"] = request("c1")
+fake.reqs["c1"]["booking"]["startAt"] = iso(T(14, 8))
+fake.reqs["c2"] = request("c2", member={"name": "Dina Pratiwi"}, booking={"participants": [{"name": "Dina Pratiwi"}], "seats": 1},
+                          package={"sessionsLeftAfter": 5})
+fake.reqs["c2"]["booking"]["startAt"] = iso(T(14, 10))
+fake.reqs["c3"] = request("c3", member={"name": "Rio Santoso"}, booking={"participants": [{"name": "Rio Santoso"}], "seats": 1},
+                          package={"sessionsLeftAfter": 5})
+fake.reqs["c3"]["booking"]["startAt"] = iso(T(14, 12))
+run(T(11, 10, 0))
+review(fake, "A1", T(11, 10, 7), rec="TANYA_ADMIN", question="A1 Claudia Jauwena\nApakah Claudia sudah konfirmasi lewat telepon?")
+review(fake, "A2", T(11, 10, 7), rec="TANYA_ADMIN", question="Apakah Dina sudah konfirmasi lewat telepon?")
+review(fake, "A3", T(11, 10, 7), rec="TANYA_ADMIN", question="Bukti sakitnya ada?")
+s = run(T(11, 10, 10))
+dina = "A2 - Dina Pratiwi - batal\nPrivate Group, Sen 14 Des 10:00, DD SBY\nPaket Private Group 10x, sisa 4 jadi 5 dari 10"
+check("two codes, same question -> one group message: both blocks, a blank line between, the question once",
+      fake.group[0] == ("111-1@g.us", head() + "\n" + dina + "\n\nApakah member sudah konfirmasi lewat telepon?"))
+check("a different question is not combined", len(fake.group) == 2 and fake.group[1][1].startswith("A3 - Rio Santoso - batal\n")
+      and fake.group[1][1].endswith("\nBukti sakitnya ada?") and "A1" not in fake.group[1][1])
+a1, a2 = q.find(s, "A1"), q.find(s, "A2")
+check("each code keeps its own asking state, Q&A (with the codes covered) and RIWAYAT",
+      a1["status"] == a2["status"] == "asking_admin" and a1["qa"][-1]["group"] == a2["qa"][-1]["group"] == ["A1", "A2"]
+      and any("satu pesan dengan A2" in line for line in a1["log"]) and any("satu pesan dengan A1" in line for line in a2["log"])
+      and a1["claudeAsked"][-1]["group"] == ["A1", "A2"])
+run(T(11, 10, 20))
+check("combined message sent once", len(fake.group) == 2)
+# The admin quotes the combined message: the gateway names its first code, A1
+out = q.answer_from_admin("Daily Dose SBY", {"code": "A1", "answer": "sudah, dua-duanya konfirmasi lewat telepon", "explained": True}, now=T(11, 10, 30))
+s = q.load()
+check("the answer is recorded for every code the message covered",
+      all(q.find(s, c)["qa"][-1].get("a") == "sudah, dua-duanya konfirmasi lewat telepon" and q.find(s, c)["status"] == "ready" for c in ("A1", "A2"))
+      and out["reply"] == "Terima kasih, A1 dan A2 sudah cocok. Masuk antrean approve owner." and q.find(s, "A3")["status"] == "asking_admin")
+out = q.answer_from_admin("Daily Dose SBY", {"code": "A3", "answer": "ada surat dokter"}, now=T(11, 10, 40))
+check("an answer to a single-code message stays on that code", out["reply"] == "Terima kasih, A3 sudah cocok. Masuk antrean approve owner."
+      and q.find(q.load(), "A1")["adminTexts"] == ["sudah, dua-duanya konfirmasi lewat telepon"])
+
+# Lorium's own questions: the same audit issue for two codes -> one message with a wording that fits both
+fake = fresh()
+fake.reqs["m1"] = request("m1", package={"sessionsLeftAfter": 5})
+fake.reqs["m2"] = request("m2", member={"name": "Dina Pratiwi"}, booking={"participants": [{"name": "Dina Pratiwi"}], "seats": 1},
+                          package={"sessionsLeftAfter": 4})
+fake.reqs["m3"] = request("m3", member={"name": "Rio Santoso"}, package={"active": False})
+s = run(T(11, 9, 10))
+check("same issue kind (sessions not returned), different numbers -> one message, each block with its own numbers",
+      len(fake.group) == 2 and fake.group[0] == ("111-1@g.us", head(when="Sab 12 Des 08:00", after=5) + "\n"
+      + "A2 - Dina Pratiwi - batal\nPrivate Group, Sab 12 Des 08:00, DD SBY\nPaket Private Group 10x, sisa 4 jadi 4 dari 10\n\n"
+      + "Mohon konfirmasi, sisa sesi sesudah pembatalan tidak sesuai jumlah peserta yang batal. Mana yang benar?"))
+check("another issue -> its own message, its own wording", fake.group[1][1].startswith("A3 - Rio Santoso - batal\n")
+      and fake.group[1][1].endswith("\nMohon konfirmasi, paket member tidak aktif di sistem. Paket mana yang dipakai?"))
+out = q.answer_from_admin("Daily Dose SBY", {"code": "A2", "answer": "salah input, sudah dibetulkan"}, now=T(11, 9, 30))
+s = q.load()
+check("an answer naming one code of the message is recorded for both",
+      [q.find(s, c)["qa"][-1].get("a") for c in ("A1", "A2", "A3")] == ["salah input, sudah dibetulkan", "salah input, sudah dibetulkan", None]
+      and out["reply"] == "Terima kasih, A1 dan A2 diteruskan ke owner untuk diputuskan.")
+out = q.answer_from_admin("Daily Dose SBY", {"code": "A3, A9", "answer": "paket lama"}, now=T(11, 9, 40))
+check("several codes named, one unknown -> recorded where it can be, the rest said", out["reply"] ==
+      "A9 tidak ada di antrean cabang ini.\nTerima kasih, A3 diteruskan ke owner untuk diputuskan.")
 
 print(f"\n{len(FAILS)} failed" if FAILS else "\nall passed")
 sys.exit(1 if FAILS else 0)

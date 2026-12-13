@@ -53,7 +53,7 @@ case = new_case()
 ok, why = q.claude_to_group({}, case, 1000, GROUPS, "question")
 check("test mode: nothing to the group", sent["group"] == [] and not ok)
 check("test mode: to the owner, marked with the group it was meant for",
-      sent["owner"] == ["[TES - seharusnya ke grup Daily Dose GG - ADM]\nA4: Mohon konfirmasi bonus David cukup +1 bulan?"])
+      sent["owner"] == ["[TES - seharusnya ke grup Daily Dose GG - ADM]\nA4\nMohon konfirmasi bonus David cukup +1 bulan?"])
 check("test mode: no tag, case not asking the admin, not counted as sent", case["status"] == "ready" and not case.get("claudeAsked"))
 q.claude_to_group({}, case, 1300, GROUPS, "question")
 check("test mode: shown once per file version", len(sent["owner"]) == 1)
@@ -62,7 +62,7 @@ q, sent = load(test=False)
 q.group_for = lambda branch, groups=None: "g1@g.us"
 q.claude_to_group({}, case, 2000, GROUPS, "question")
 check("test mode off: the still-relevant question goes to the group, tagged",
-      sent["group"] == [("g1@g.us", "A4: Mohon konfirmasi bonus David cukup +1 bulan?", ["6281234567890"])] and case["status"] == "asking_admin")
+      sent["group"] == [("g1@g.us", "A4\nMohon konfirmasi bonus David cukup +1 bulan?", ["6281234567890"])] and case["status"] == "asking_admin")
 
 q, sent = load(test=False, skip=True)
 q.group_for = lambda branch, groups=None: "g1@g.us"
@@ -99,6 +99,39 @@ dec["claude"] = {"forVersion": "v9", "version": 3, "info": "A2 - Brigitta: penga
 ok, why = q.claude_to_group({}, dec, 5000, GROUPS, "info")
 check("decision text held back from the group", not ok and sent["group"] == [] and "keputusan" in why.lower() or why == "announces a decision the owner has not made")
 check("owner told the text was held", sent["owner"] and "tidak dikirim ke grup" in sent["owner"][-1])
+
+# A combined message (two codes, the same question) in test mode: one copy to the owner, nothing to the group.
+def pair(question):
+    out = {}
+    for code, member in (("A4", "David"), ("A5", "Mira")):
+        c = new_case()
+        c.update(code=code, member=member, claude={"forVersion": f"v-{code}", "version": 1, "question": question})
+        out[code] = c
+    return {"cases": out}
+
+
+q, sent = load(test=True)
+q.group_for = lambda branch, groups=None: "g1@g.us"
+state = pair("Bonus cukup +1 bulan?")
+q.claude_round(state, 6000, GROUPS)
+check("test mode, combined: one copy to the owner with both blocks and the question once",
+      sent["owner"] == ["[TES - seharusnya ke grup Daily Dose GG - ADM]\nA4 - David\n\nA5 - Mira\n\nBonus cukup +1 bulan?"] and sent["group"] == [])
+check("test mode, combined: each code marked as shown, none asking", all(c["testSent"] and c["status"] == "ready" for c in state["cases"].values()))
+q.claude_round(state, 6100, GROUPS)
+check("test mode, combined: shown once", len(sent["owner"]) == 1)
+q, sent = load(test=False)
+q.group_for = lambda branch, groups=None: "g1@g.us"
+q.claude_round(state, 7000, GROUPS)
+check("test mode off: the combined message goes to the group, both admins tagged once",
+      sent["group"] == [("g1@g.us", "A4 - David\n\nA5 - Mira\n\nBonus cukup +1 bulan?", ["6281234567890"])]
+      and all(c["status"] == "asking_admin" for c in state["cases"].values()))
+
+q, sent = load(test=False)
+q.group_for = lambda branch, groups=None: "g1@g.us"
+state = pair("Pengajuan ini tidak disetujui, sesi tidak dikembalikan.")
+q.claude_round(state, 8000, GROUPS)
+check("decision guard on a would-be combined message: nothing to the group, the owner told per code",
+      sent["group"] == [] and len(sent["owner"]) == 2 and all("tidak dikirim ke grup" in m for m in sent["owner"]))
 
 print("FAILED" if FAILS else "ALL PASSED")
 sys.exit(1 if FAILS else 0)

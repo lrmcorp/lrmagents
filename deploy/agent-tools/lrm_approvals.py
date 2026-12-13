@@ -6,6 +6,8 @@ only the ones ready for OK; after the owner's own OK it approves them in the Dai
 - Each request gets a code A1, A2, ... that restarts every month (Jakarta time).
 - audit() is rule code, no model: NORMAL -> "ready", ANOMALY -> one question to the branch admin group,
   ALWAYS-OWNER (refund, late cancel, membership changes, ...) -> "decision".
+- Every question about a code, to a group or the owner, opens with its context block (context_lines()).
+  Codes with the same problem in one round share one group message; the admin's answer counts for each.
 - Every code has one text file in Drive (folder LRMAGENT_DRIVE_FOLDER / Approvals), rewritten as it moves.
   A separate Claude reviewer reads those files and writes "<code> - claude[ - vN]" into LRMAGENT_CLAUDE_FOLDER;
   read_claude() picks those up every 5 minutes, or at once when the owner's Apps Script calls
@@ -270,6 +272,120 @@ def describe(req, full_name=False):
     return f"{str(req.get('type') or 'Permintaan').capitalize()} {who}, {when}"
 
 
+# The context block that opens every question about a code, to the admin group or the owner:
+#   A13 - July - batal
+#   Private Group, Sen 14 Des 09:00, DD Graha Family SBY
+#   Paket 20 sesi Private Group free 2, sisa 2 jadi 2 dari 22
+
+JENIS = {"cancel": "batal", "reschedule": "reschedule", "session adjustment": "penyesuaian sesi",
+         "package extension": "perpanjangan paket", "membership freeze": "freeze"}
+
+
+def jenis(req):
+    return JENIS.get(kind(req)) or str(req.get("type") or "").replace("_", " ").strip()
+
+
+def _local(value):
+    """The time in the zone its ISO offset names (the branch's); WIB when there is none or it is UTC."""
+    t = ts(value)
+    if t is None:
+        return None
+    if isinstance(value, (int, float)) or re.fullmatch(r"\s*\d+(\.\d+)?\s*", str(value)):
+        return wib(t)
+    try:
+        d = datetime.datetime.fromisoformat(str(value).strip().replace("Z", "+00:00"))
+    except ValueError:
+        return wib(t)
+    return d if d.utcoffset() else wib(t)
+
+
+def _when(value):
+    d = _local(value)
+    return f"{DAYS[d.weekday()]} {d.day} {MONTHS[d.month - 1]} {d:%H:%M}" if d else ""
+
+
+def _end_date(value):
+    d = _local(value)
+    return f"{d.day} {MONTHS[d.month - 1]} {d.year}" if d else ""
+
+
+def _num(value):
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return ""
+    return str(int(value)) if float(value).is_integer() else str(value)
+
+
+def _class(part):
+    part = part if isinstance(part, dict) else {}
+    return str(part.get("className") or "").strip() or str(part.get("classType") or "").replace("_", " ").strip().title()
+
+
+def context_lines(case):
+    """Who and what, when and where, the package: one to three lines, a line without data left out."""
+    req = case.get("request") if isinstance(case.get("request"), dict) else {}
+    pkg = req.get("package") if isinstance(req.get("package"), dict) else {}
+    member = str(_g(req, "member", "name") or case.get("member") or "").strip()
+    lines = [" - ".join(p for p in (case.get("code") or "", member, jenis(req) if req else "") if p)]
+    booking = req.get("booking") if isinstance(req.get("booking"), dict) else None
+    if booking:
+        branch = branch_name(req)
+        cls = _class(booking)
+        when = ", ".join(p for p in (cls, _when(booking.get("startAt")), short_branch(branch) if branch else "") if p)
+        target = req.get("target") if isinstance(req.get("target"), dict) else {}
+        if kind(req) == "reschedule" and (target.get("startAt") or _class(target)):
+            t_branch = _name(target.get("branch"))
+            moved = short_branch(t_branch) if t_branch and not same_branch(t_branch, branch) else ""
+            to = ", ".join(p for p in (_class(target) or cls, _when(target.get("startAt")), moved) if p)
+            when = f"{when} -> {to}" if when else f"-> {to}"
+        left, after, total = (_num(pkg.get(k)) for k in ("sessionsLeft", "sessionsLeftAfter", "sessionsTotal"))
+        of = f" dari {total}" if total else ""
+        count = (f"sisa {left}{f' jadi {after}' if after else ''}{of}" if left else
+                 f"sisa sesudah {after}{of}" if after else f"total {total} sesi" if total else "")
+    else:
+        end, end_after = _end_date(pkg.get("expiresAt")), _end_date(pkg.get("endsAtAfter") or pkg.get("expiresAtAfter"))
+        when = (f"Berakhir {end} -> {end_after}" if end and end_after else f"Berakhir {end}" if end else
+                f"Berakhir setelah approve {end_after}" if end_after else "")
+        price = pkg.get("price")
+        count = "Rp" + f"{price:,.0f}".replace(",", ".") if _num(price) else ""
+    name = re.sub(r"(?i)^paket\s+", "", str(pkg.get("name") or "").strip())
+    package = ", ".join(p for p in (f"Paket {name}" if name else "", count) if p)
+    lines += [when, package[:1].upper() + package[1:]]
+    return [line for line in lines if line]
+
+
+def _lines(text):
+    return [line.rstrip() for line in str(text or "").split("\n") if line.strip()]
+
+
+def case_message(cases, question):
+    """One group or owner message: each code's context block (a blank line between codes), then the question."""
+    head = "\n\n".join("\n".join(context_lines(c)) for c in cases)
+    return head + ("\n\n" if len(cases) > 1 else "\n") + "\n".join(_lines(question))
+
+
+_HEADER_WORDS = set(
+    "batal pembatalan cancel reschedule jadwal ulang sesi paket sisa jadi dari ke kelas jam pukul wib tanggal member "
+    "cabang daily dose dd s d sd sampai berakhir perpanjangan freeze penyesuaian peserta tamu rp x bulan minggu hari "
+    "senin selasa rabu kamis jumat sabtu januari februari maret april juni juli agustus september oktober november "
+    "desember".split()) | {w.lower() for w in DAYS + MONTHS}
+
+
+def drop_own_header(case, text):
+    """Claude's text without its opening lines that only repeat the code, name, class, date or package
+    ("A8 Jhason Limman Kurniawan"): the context block already says them. The questions stay."""
+    lines = _lines(text)
+    code = str(case.get("code") or "")
+    if not lines or not code or not re.match(rf"(?i)^\W*{code}\b", lines[0]):
+        return "\n".join(lines)
+    req = case.get("request") if isinstance(case.get("request"), dict) else {}
+    known = _HEADER_WORDS | {code.lower()} | set(norm(" ".join(context_lines(case))).split()) | set(norm(case.get("member")).split()) \
+        | set(norm(" ".join(str(x or "") for x in (branch_name(req), _g(req, "booking", "classType"), _g(req, "package", "name")))).split())
+    out = [re.sub(rf"(?i)^\W*{code}\b[\s:.,;\-–—]*", "", lines[0])] + lines[1:]
+    while out and "?" not in out[0] and all(w in known or w.isdigit() for w in norm(out[0]).split()):
+        out.pop(0)
+    return "\n".join(out) or "\n".join(lines)
+
+
 # Rules
 
 _OWNER_WORDS = [
@@ -442,12 +558,51 @@ def audit(req, claims=None, texts=(), now=None):
     return {"verdict": verdict, "issues": issues, "owner": owner}
 
 
-def question_text(code, issues):
-    """One message to the admin with every question for this code."""
-    qs = [i["question"] for i in issues]
+def question_text(issues, shared=False):
+    """Every question for a code, in one text below its context block. shared: the wording without this
+    case's numbers, for one message that covers several codes."""
+    qs = [_shared(i)[1] if shared else i["question"] for i in issues]
     if len(qs) == 1:
-        return f"{code}: Mohon konfirmasi, {qs[0]}"
-    return f"{code}: Mohon konfirmasi:\n" + "\n".join(f"{i}. {q[0].upper()}{q[1:]}" for i, q in enumerate(qs, 1))
+        return f"Mohon konfirmasi, {qs[0]}"
+    return "Mohon konfirmasi:\n" + "\n".join(f"{i}. {q[0].upper()}{q[1:]}" for i, q in enumerate(qs, 1))
+
+
+# Issue kinds whose question carries the case's own numbers, with a wording several codes can share
+# (each code's numbers are in its own context block). Matched on the issue's note.
+_SHARED = [(re.compile(p), text) for p, text in (
+    (r"^sisa sesi sesudah \d", "sisa sesi sesudah pembatalan tidak sesuai jumlah peserta yang batal. Mana yang benar?"),
+    (r"^sisa sesi berubah saat reschedule", "sisa sesi berubah padahal reschedule. Kenapa?"),
+    (r"^sisa sesi tidak wajar", "sisa sesi di sistem tidak wajar. Mohon dicek."),
+    (r"^reschedule diajukan", "reschedule diajukan kurang dari 12 jam sebelum kelas. Apa alasannya?"),
+    (r"^member batal mendadak", "member sudah beberapa kali batal mendadak dalam 30 hari. Apa alasannya kali ini?"),
+    (r"^member batal \d", "member sudah sering batal dalam 30 hari. Apa alasannya kali ini?"),
+    (r"^kursi \d", "jumlah kursi di sistem tidak sama dengan jumlah peserta. Mana yang benar?"),
+    (r"^paket berakhir", "paket berakhir sebelum tanggal kelas. Paket mana yang dipakai?"),
+    (r"^paket baru mulai", "paket baru mulai setelah tanggal kelas. Mohon dicek."))]
+
+
+def _shared(issue):
+    """(problem key, question several codes can share). An issue outside _SHARED shares only its exact question."""
+    for n, (pattern, text) in enumerate(_SHARED):
+        if pattern.match(str(issue.get("note") or "")):
+            return f"kind{n}", text
+    return "q " + norm(issue.get("question")), issue.get("question") or ""
+
+
+def problem_key(case):
+    """Lorium's own question: codes with the same audit issues have the same problem."""
+    issues = (case.get("audit") or {}).get("issues") or []
+    return tuple(_shared(i)[0] for i in issues) or ("q " + norm(case.get("question")),)
+
+
+def claude_key(case, text):
+    """Claude's question: the same text once code mentions, the member's name and spacing are set aside.
+    Numbers count: one shared question can only state one set of them."""
+    t = re.sub(r"(?i)\bA\d{1,4}\b", " ", str(text or ""))
+    for word in sorted(set(str(case.get("member") or "").split()), key=len, reverse=True):
+        if len(word) > 1:
+            t = re.sub(rf"(?i)\b{re.escape(word)}\b", " ", t)
+    return norm(t)
 
 
 # Codes and state
@@ -527,9 +682,11 @@ def settle(case, req, now, reason=""):
     if result["verdict"] == "owner":
         _to_decision(case, now, reason or "selalu ke owner")
     elif result["verdict"] == "anomaly":
-        question = question_text(case["code"], result["issues"])
-        if case.get("status") != "asking_admin" or question != case.get("question"):
-            case.update(status="asking_admin", question=question, questionSentAt=None, askedAt=None)
+        question = question_text(result["issues"])
+        asked = re.sub(r"^A\d{1,4}:\s*", "", case.get("question") or "")  # stored before the context block, with the code
+        if case.get("status") != "asking_admin" or question != asked:
+            case.update(status="asking_admin", questionSentAt=None, askedAt=None)
+        case["question"] = question
         _log(case, now, f"Audit: anomali ({'; '.join(i['note'] for i in result['issues'])})")
     else:
         case.update(status="ready", readyAt=now)
@@ -1027,33 +1184,52 @@ def send_digests(state, now):
         state["lastSummary"] = {"codes": codes, "at": now, "wave": key}
 
 
+def _codes_text(codes):
+    return codes[0] if len(codes) == 1 else f"{', '.join(codes[:-1])} dan {codes[-1]}"
+
+
+def ask_admin_round(state, now, groups=None):
+    """Lorium's unsent questions, one message per branch group and problem: codes with the same audit issues
+    share one message (each code's context block, then the question once)."""
+    batches = {}
+    for case in sorted(state["cases"].values(), key=lambda c: int(c["code"][1:])):
+        if case["status"] != "asking_admin" or case.get("questionSentAt"):
+            continue
+        jid = group_for(case["branch"], groups)
+        if not jid:
+            _to_decision(case, now, "grup admin cabang tidak ditemukan")
+            continue
+        batches.setdefault((jid, problem_key(case)), []).append(case)
+    for (jid, _), cases in batches.items():
+        issues = (cases[0].get("audit") or {}).get("issues") or []
+        question = question_text(issues, shared=True) if len(cases) > 1 and issues else cases[0]["question"]
+        send_group(jid, case_message(cases, question))
+        codes = [c["code"] for c in cases]
+        for case in cases:
+            case.update(questionSentAt=now, askedAt=now)
+            case.setdefault("qa", []).append({"from": "lorium", "q": question, "at": now, **({"group": codes} if len(codes) > 1 else {})})
+            others = [c for c in codes if c != case["code"]]
+            _log(case, now, "Pertanyaan dikirim ke grup admin" + (f", satu pesan dengan {_codes_text(others)}" if others else ""))
+
+
 def tick(state, now, groups=None):
     """Everything due now: admin questions, 2-hour timeouts, Claude's questions, digests, reminders."""
     held = state.get("held")
     for case in list(state["cases"].values()):
         if case["status"] in OPEN:
             track_version(case, now)
-        if case["status"] == "asking_admin" and not case.get("questionSentAt") and not held:
-            jid = group_for(case["branch"], groups)
-            if not jid:
-                _to_decision(case, now, "grup admin cabang tidak ditemukan")
-                continue
-            send_group(jid, case["question"])
-            case.update(questionSentAt=now, askedAt=now)
-            case.setdefault("qa", []).append({"from": "lorium", "q": case["question"], "at": now})
-            _log(case, now, "Pertanyaan dikirim ke grup admin")
-        elif case["status"] == "asking_admin" and case.get("askedAt") and now - case["askedAt"] > ADMIN_WAIT:
+        if case["status"] == "asking_admin" and case.get("askedAt") and now - case["askedAt"] > ADMIN_WAIT:
             _to_decision(case, now, "admin tidak menjawab dalam 2 jam")
     if held:
         return
-    for case in list(state["cases"].values()):
-        ask_for_claude(state, case, now, groups)
+    ask_admin_round(state, now, groups)
+    claude_round(state, now, groups)
     send_digests(state, now)
     for case in state["cases"].values():
         start = ts(_g(case.get("request"), "booking", "startAt"))
         if case["status"] in AWAITING_OWNER and not case.get("reminded") and start and now < start <= now + REMIND_BEFORE:
-            send_owner(f"Pengingat: {case['code']} - {short_branch(case['branch'])} - {describe(case['request'])} belum dijawab, "
-                       f"kelas mulai {wib(start):%H:%M}. Balas OK {case['code']} / TOLAK {case['code']} alasan.")
+            send_owner(case_message([case], f"Pengingat: belum dijawab, kelas mulai {wib(start):%H:%M}. "
+                                            f"Balas OK {case['code']} / TOLAK {case['code']} alasan."))
             case["reminded"] = now
             _log(case, now, "Pengingat 3 jam sebelum kelas dikirim ke owner")
 
@@ -1193,9 +1369,9 @@ SKIP_TEST_RESEND = _on("LRMAGENT_APPROVAL_SKIP_TEST_RESEND")
 
 
 GROUP_TEXT_MAX = int(os.environ.get("LRMAGENT_GROUP_TEXT_MAX", "250") or 250)
-_SHORTEN = """Ringkas pesan WhatsApp untuk admin cabang ini. Aturan:
-- Baris 1: kode dan nama member, jenis request dan data kunci (paket, tanggal) dalam satu baris.
-- Lalu poin bernomor, maksimal 3, satu kalimat per poin, satu pertanyaan atau permintaan per poin.
+_SHORTEN = """Ringkas pertanyaan WhatsApp untuk admin cabang ini. Kode, nama member, kelas, tanggal dan paket sudah
+tertulis di atas pertanyaan, jangan ditulis lagi. Aturan:
+- Poin bernomor, maksimal 3, satu kalimat per poin, satu pertanyaan atau permintaan per poin.
 - Pakai hanya angka, tanggal dan nama yang ada di pesan asli; jangan menambah fakta.
 - Tanpa salam, tanpa penutup, tanpa emoji, tanpa tanda pisah panjang, maksimal {limit} karakter.
 Tulis hanya pesannya.
@@ -1250,75 +1426,120 @@ _DECISION = re.compile(r"(?i)\b(tidak\s+disetujui|disetujui|ditolak|di-?tolak|di
                        r"sesi\s+(tidak\s+)?dikembalikan|keputusan\s+(owner|reyner|bapak|pak))\b")
 
 
-def claude_to_group(state, case, now, groups=None, field="question"):
-    """Claude's text for the branch admin group, verbatim, once per file version, never to the owner.
-    Returns (sent, why not)."""
+def _claude_prepare(case, now, groups, field):
+    """Claude's text for the branch group once every check passed: {"case", "text" (the question part, its own
+    header lines dropped), "jid", ...}, or (None, why not) with any skip recorded on the case."""
     c = claude_review(case)
     if not c or not c.get(field):
-        return False, f"no {field}"
+        return None, f"no {field}"
     if case["status"] not in OPEN or (field == "question" and case["status"] == "owner_asked"):
-        return False, f"case is {case['status']}"
+        return None, f"case is {case['status']}"
     key, label, lower = _TO_GROUP[field]
     done = case.setdefault(key, [])
     if any(a.get("forVersion") == c["forVersion"] for a in done):
-        return False, "already handled for this file version"
+        return None, "already handled for this file version"
     code = case["code"]
-    text = "\n".join(line.rstrip() for line in c[field].strip().split("\n"))
+    raw = "\n".join(line.rstrip() for line in c[field].strip().split("\n"))
+    text = drop_own_header(case, raw)
     if len(text) > QUESTION_MAX:
         text = text[:QUESTION_MAX].rsplit(" ", 1)[0].rstrip() + " ..."
     record = {"forVersion": c["forVersion"], "claudeVersion": c.get("version"), "at": now}
     if any(a.get("text") == text for a in done):
         done.append({**record, "skipped": "sama dengan pesan sebelumnya"})
         _log(case, now, f"{label} v{c.get('version')} sama dengan yang sudah dikirim, tidak dikirim lagi")
-        return False, "same text as before"
-    if _DECISION.search(text):
+        return None, "same text as before"
+    if _DECISION.search(raw):
         done.append({**record, "skipped": "menyebut keputusan sebelum owner memutuskan"})
         _log(case, now, f"{label} v{c.get('version')} tidak dikirim ke grup: menyebut keputusan, padahal belum ada OK/TOLAK owner")
         send_owner(f"Approval Queue: {lower} untuk {code} ({short_branch(case['branch'])}) menyebut keputusan "
                    f"(mis. \"tidak disetujui\"), jadi tidak dikirim ke grup. Keputusan tetap di Bapak lewat OK/TOLAK {code}.")
-        return False, "announces a decision the owner has not made"
-    if _LINK.search(text):
+        return None, "announces a decision the owner has not made"
+    if _LINK.search(raw):
         done.append({**record, "skipped": "berisi tautan"})
         _log(case, now, f"{label} v{c.get('version')} berisi tautan, tidak dikirim ke grup admin")
         send_owner(f"Approval Queue: {lower} untuk {code} ({short_branch(case['branch'])}) berisi tautan, "
                    f"jadi tidak dikirim ke grup admin. Isinya ada di file {code} - claude di Drive.")
-        return False, "contains a link; the owner was told"
+        return None, "contains a link; the owner was told"
     jid = group_for(case["branch"], groups)
     if not jid:
         done.append({**record, "skipped": "grup admin tidak ditemukan"})
         _log(case, now, f"{label} v{c.get('version')} tidak dikirim: grup admin cabang tidak ditemukan")
-        return False, "branch admin group not found"
-    short, did = shorten_for_group(text)
-    if did:
-        case.setdefault("claudeOriginals", []).append({"field": field, "forVersion": c["forVersion"], "text": text, "at": now})
-        _log(case, now, f"{label} v{c.get('version')} diringkas dari {len(text)} ke {len(short)} karakter (asli di PESAN ASLI CLAUDE)")
-    message = short if re.search(rf"(?i)\b{code}\b", short) else f"{code}: {short}"
-    tests = case.setdefault("testSent", [])
-    shown = any(t.get("field") == field and t.get("forVersion") == c["forVersion"] for t in tests)
-    if TEST_MODE:
-        if shown:
-            return False, "already shown to the owner in test mode"
-        send_owner(f"[TES - seharusnya ke grup {_group_title(jid, groups)}]\n{message}")
-        tests.append({"field": field, "forVersion": c["forVersion"], "at": now})
-        _log(case, now, f"TES: {label} v{c.get('version')} (Versi {c['forVersion']}) dikirim ke owner, belum ke grup")
-        return False, "test mode: sent to the owner"
-    if shown and SKIP_TEST_RESEND:
+        return None, "branch admin group not found"
+    shown = any(t.get("field") == field and t.get("forVersion") == c["forVersion"] for t in case.get("testSent") or [])
+    if TEST_MODE and shown:
+        return None, "already shown to the owner in test mode"
+    if not TEST_MODE and shown and SKIP_TEST_RESEND:
         done.append({**record, "skipped": "sudah dilihat owner di mode tes, tidak dikirim ulang"})
         _log(case, now, f"{label} v{c.get('version')} tidak dikirim ke grup: sudah dilihat di mode tes")
-        return False, "shown in test mode; resend skipped"
-    tag = admin_mention(case, jid)
-    send_group(jid, message, [tag] if tag else None)
-    done.append({**record, "text": text})
-    if field == "question":
-        case.update(status="asking_admin", question=message, questionSentAt=now, askedAt=now, askedBy="claude")
-        case.setdefault("qa", []).append({"from": "claude", "q": message, "at": now})
-    _log(case, now, f"{label} v{c.get('version')} (Versi {c['forVersion']}) dikirim ke grup admin" + (" dengan tag admin" if tag else ""))
+        return None, "shown in test mode; resend skipped"
+    return {"case": case, "field": field, "c": c, "record": record, "text": text, "jid": jid}, ""
+
+
+def _claude_send(items, now, groups=None):
+    """One message to one group for Claude's texts with the same problem: each code's context block, then the
+    text once (shortened when long; the context block is never shortened). Returns (sent, why not)."""
+    first = items[0]
+    field, jid = first["field"], first["jid"]
+    key, label, _ = _TO_GROUP[field]
+    text = first["text"]
+    if len({i["text"] for i in items}) > 1:
+        # The same question with each member's own name: the shared one says "member" (names are in the blocks).
+        name = str(first["case"].get("member") or "")
+        for word in [name] + sorted(name.split(), key=len, reverse=True):
+            if len(word) > 1:
+                text = re.sub(rf"(?i)\b{re.escape(word)}\b", "member", text)
+        text = re.sub(r"(?i)\bmember(\s+member)+\b", "member", text)
+    question, did = shorten_for_group(text)
+    if did:
+        question = drop_own_header(first["case"], question)
+    cases = [i["case"] for i in items]
+    codes = [c["code"] for c in cases]
+    message = case_message(cases, question)
+    for i in items:
+        case, c = i["case"], i["c"]
+        if did:
+            case.setdefault("claudeOriginals", []).append({"field": field, "forVersion": c["forVersion"], "text": i["text"], "at": now})
+            _log(case, now, f"{label} v{c.get('version')} diringkas dari {len(i['text'])} ke {len(question)} karakter (asli di PESAN ASLI CLAUDE)")
+    if TEST_MODE:
+        send_owner(f"[TES - seharusnya ke grup {_group_title(jid, groups)}]\n{message}")
+        for i in items:
+            i["case"].setdefault("testSent", []).append({"field": field, "forVersion": i["c"]["forVersion"], "at": now})
+            _log(i["case"], now, f"TES: {label} v{i['c'].get('version')} (Versi {i['c']['forVersion']}) dikirim ke owner, belum ke grup")
+        return False, "test mode: sent to the owner"
+    tag = {c["code"]: admin_mention(c, jid) for c in cases}
+    send_group(jid, message, list(dict.fromkeys(t for t in tag.values() if t)) or None)
+    together = {"group": codes} if len(codes) > 1 else {}
+    for i in items:
+        case, c = i["case"], i["c"]
+        case.setdefault(key, []).append({**i["record"], "text": i["text"], **together})
+        if field == "question":
+            case.update(status="asking_admin", question=question, questionSentAt=now, askedAt=now, askedBy="claude")
+            case.setdefault("qa", []).append({"from": "claude", "q": question, "at": now, **together})
+        others = [x for x in codes if x != case["code"]]
+        _log(case, now, f"{label} v{c.get('version')} (Versi {c['forVersion']}) dikirim ke grup admin"
+             + (" dengan tag admin" if tag[case["code"]] else "") + (f", satu pesan dengan {_codes_text(others)}" if others else ""))
     return True, ""
 
 
-def ask_for_claude(state, case, now, groups=None):
-    claude_to_group(state, case, now, groups, "info")
-    claude_to_group(state, case, now, groups, "question")
+def claude_to_group(state, case, now, groups=None, field="question"):
+    """Claude's text for one code to the branch admin group, once per file version, never to the owner.
+    Returns (sent, why not)."""
+    item, why = _claude_prepare(case, now, groups, field)
+    return _claude_send([item], now, groups) if item else (False, why)
+
+
+def claude_round(state, now, groups=None):
+    """Claude's notes, then questions, of every open code: in each branch group, codes whose text is the same
+    go out as one message."""
+    cases = sorted(state["cases"].values(), key=lambda c: int(c["code"][1:]))
+    for field in ("info", "question"):
+        batches = {}
+        for case in cases:
+            item, _ = _claude_prepare(case, now, groups, field)
+            if item:
+                batches.setdefault((item["jid"], claude_key(case, item["text"])), []).append(item)
+        for items in batches.values():
+            _claude_send(items, now, groups)
 
 
 def check_code(code, now=None):
@@ -1478,7 +1699,7 @@ def _ask(state, case, question, now, groups=None):
     jid = group_for(case["branch"], groups)
     if not jid:
         return f"{code}: grup admin {case['branch']} tidak ditemukan."
-    send_group(jid, f"{code}: Pertanyaan owner: {question}")
+    send_group(jid, case_message([case], f"Pertanyaan owner: {question}"))
     case.update(status="owner_asked", askedAt=now)
     case.setdefault("qa", []).append({"from": "owner", "q": question, "at": now})
     _log(case, now, f"Owner TANYA: {question}")
@@ -1593,58 +1814,91 @@ def _reply_for(case, now):
         if not qa or qa[-1].get("a") or qa[-1]["q"] != case["question"]:
             qa.append({"from": "lorium", "q": case["question"], "at": now})
         case.update(questionSentAt=now, askedAt=now)
-        return case["question"]
+        return case_message([case], case["question"])
     if case["status"] == "decision":
         return f"{code} tercatat. Permintaan ini perlu keputusan owner dan sudah diteruskan."
     return f"{code} tercatat, data cocok dengan sistem. Masuk antrean approve owner."
 
 
+_WAITING = ("asking_admin", "owner_asked", "decision")
+
+
+def _open_question(case):
+    return next((q for q in reversed(case.get("qa") or []) if not q.get("a")), None)
+
+
 def answer_from_admin(group_branch, args, now=None):
-    """The admin answered Lorium's question (or the owner's TANYA): record it and re-check the system."""
+    """The admin answered Lorium's question (or the owner's TANYA): record it and re-check the system.
+    code may name several codes ("A5 A6"); an answer to a message that covered several codes (its "group")
+    is recorded for each of them, so a reply quoting that message counts for all."""
     now = now or time.time()
-    code = str(args.get("code") or "").upper()
+    named = list(dict.fromkeys(c.upper() for c in re.findall(r"(?i)\bA\d{1,4}\b", str(args.get("code") or "")))) \
+        or [str(args.get("code") or "").upper()]
     answer = scrub(str(args.get("answer") or "").strip())[:600]
     with _lock:
         state = load()
-        case = find(state, code)
-        if not case or not same_branch(case["branch"], group_branch):
-            return {"reply": f"{code} tidak ada di antrean cabang ini.", "code": code}
-        if case["status"] not in ("asking_admin", "owner_asked", "decision"):
-            return {"reply": f"{code} tidak sedang menunggu jawaban admin.", "code": code}
-        if not answer:
-            return {"reply": f"{code}: jawabannya belum terbaca, mohon ditulis lagi.", "code": code}
-        open_q = next((q for q in reversed(case.get("qa") or []) if not q.get("a")), None)
-        if open_q:
-            open_q.update(a=answer, at_a=now)
-        else:
-            case.setdefault("qa", []).append({"from": "lorium", "q": case.get("question") or "-", "a": answer, "at": now})
-        case.setdefault("adminTexts", []).append(answer)
-        case["claims"] = {**case.get("claims", {}), **_claims(args)}
-        _admin_number(case, args)
-        _log(case, now, f"Admin menjawab: {answer}")
-        was = case["status"]
-        if was == "owner_asked" or (was == "decision" and case.get("decisionSentAt")):
-            case.update(status="decision", decisionSentAt=None, decisionWhy="jawaban admin untuk owner")
+        cases, errors = [], []
+        for code in named:
+            case = find(state, code)
+            if not case or not same_branch(case["branch"], group_branch):
+                errors.append(f"{code} tidak ada di antrean cabang ini.")
+            elif case["status"] not in _WAITING:
+                errors.append(f"{code} tidak sedang menunggu jawaban admin.")
+            elif not answer:
+                errors.append(f"{code}: jawabannya belum terbaca, mohon ditulis lagi.")
+            else:
+                cases.append(case)
+        for case in list(cases):
+            group = (_open_question(case) or {}).get("group") or []
+            for code in group:
+                other = find(state, code)
+                if (other and other not in cases and other["status"] in _WAITING and same_branch(other["branch"], group_branch)
+                        and (_open_question(other) or {}).get("group") == group):
+                    cases.append(other)
+        cases.sort(key=lambda c: int(c["code"][1:]))
+        done = {}
+        for case in cases:
+            done.setdefault(_answer_one(state, case, answer, args, now), []).append(case["code"])
+        if cases:
             save(state)
-            return {"reply": f"Terima kasih, jawaban {code} diteruskan ke owner.", "code": code}
-        try:
-            req = api_get(case["id"])
-        except ApiError as e:
-            _notify_error(state, "api", f"sistem Daily Dose {e}.", now)
-            _to_decision(case, now, "sistem tidak bisa dicek ulang")
-            save(state)
-            return {"reply": f"Terima kasih, jawaban {code} diteruskan ke owner.", "code": code}
-        result = audit(req, case["claims"], case["adminTexts"], now=now)
-        case.update(request=req, version=req.get("version"), audit=result)
-        blocking = [i for i in result["issues"] if i["kind"] != "pattern"]
-        if result["owner"] or blocking or (result["issues"] and not args.get("explained")):
-            _to_decision(case, now, "anomali belum terjelaskan" if (blocking or result["issues"]) else "selalu ke owner")
-            save(state)
-            return {"reply": f"Terima kasih, {code} diteruskan ke owner untuk diputuskan.", "code": code}
-        case.update(status="ready", explained=answer[:160], readyAt=now)
-        _log(case, now, "Anomali dijelaskan admin, data cocok: siap approve")
-        save(state)
-        return {"reply": f"Terima kasih, {code} sudah cocok. Masuk antrean approve owner.", "code": code}
+    phrases = {"forwarded": "jawaban {} diteruskan ke owner", "decide": "{} diteruskan ke owner untuk diputuskan",
+               "ready": "{} sudah cocok. Masuk antrean approve owner"}
+    said = [phrases[k].format(_codes_text(codes)) + "." for k, codes in done.items()]
+    if said:
+        errors.append("Terima kasih, " + " ".join([said[0]] + [x[:1].upper() + x[1:] for x in said[1:]]))
+    return {"reply": "\n".join(errors), "code": " ".join(c["code"] for c in cases) or named[0]}
+
+
+def _answer_one(state, case, answer, args, now):
+    """Record the answer on one case and move it: "forwarded" (back to the owner who asked), "decide" or "ready"."""
+    open_q = _open_question(case)
+    if open_q:
+        open_q.update(a=answer, at_a=now)
+    else:
+        case.setdefault("qa", []).append({"from": "lorium", "q": case.get("question") or "-", "a": answer, "at": now})
+    case.setdefault("adminTexts", []).append(answer)
+    case["claims"] = {**case.get("claims", {}), **_claims(args)}
+    _admin_number(case, args)
+    _log(case, now, f"Admin menjawab: {answer}")
+    was = case["status"]
+    if was == "owner_asked" or (was == "decision" and case.get("decisionSentAt")):
+        case.update(status="decision", decisionSentAt=None, decisionWhy="jawaban admin untuk owner")
+        return "forwarded"
+    try:
+        req = api_get(case["id"])
+    except ApiError as e:
+        _notify_error(state, "api", f"sistem Daily Dose {e}.", now)
+        _to_decision(case, now, "sistem tidak bisa dicek ulang")
+        return "forwarded"
+    result = audit(req, case["claims"], case["adminTexts"], now=now)
+    case.update(request=req, version=req.get("version"), audit=result)
+    blocking = [i for i in result["issues"] if i["kind"] != "pattern"]
+    if result["owner"] or blocking or (result["issues"] and not args.get("explained")):
+        _to_decision(case, now, "anomali belum terjelaskan" if (blocking or result["issues"]) else "selalu ke owner")
+        return "decide"
+    case.update(status="ready", explained=answer[:160], readyAt=now)
+    _log(case, now, "Anomali dijelaskan admin, data cocok: siap approve")
+    return "ready"
 
 
 def status_text(group_branch=""):
