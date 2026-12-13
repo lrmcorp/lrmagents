@@ -25,7 +25,9 @@ about A12: use that code, whatever else is waiting. If the admin answers without
 waiting in this group, use that one (`action: "status"` lists them). If more than one is waiting, ask which
 code they mean.
 
-Messages starting with a code (`A12: ...`) may also be Claude's questions or notes sent by the queue itself;
+Messages starting with a code (`A12 - Nama - batal` with the class and package lines, or several such blocks for
+several codes) may also be Claude's questions or notes sent by the queue itself; an answer to a combined
+message counts for every code in it;
 an answer to them is recorded the same way, with `action: "answer"`. A note (no question in it) needs no answer.
 
 ## Rules

@@ -154,7 +154,7 @@ export function quotedApprovalCode(message, myJids) {
   if (!ctx?.quotedMessage || !ctx.participant) return '';
   const mine = new Set(myJids.filter(Boolean).map(bareJid));
   if (!mine.has(bareJid(ctx.participant))) return '';
-  const m = /^\s*(A\d{1,4})\s*:/i.exec(messageText(ctx.quotedMessage));
+  const m = /^\s*(A\d{1,4})\s*[:\-]/i.exec(messageText(ctx.quotedMessage));  // "A12: ..." or "A12 - Nama - batal"
   return m ? m[1].toUpperCase() : '';
 }
 

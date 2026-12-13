@@ -267,6 +267,7 @@ test('a reply to Lorium\'s Approval Queue message carries its code', () => {
   const reply = (participant, quoted) => ({ extendedTextMessage: { text: 'member lama', contextInfo: { participant, quotedMessage: { conversation: quoted } } } });
   assert.equal(quotedApprovalCode(reply('6280000000001@s.whatsapp.net', 'A5: Mohon konfirmasi, tamu kedua member lama?\n\ncc @628123'), ME), 'A5');
   assert.equal(quotedApprovalCode(reply('99999@lid', 'a12 : Info'), ME), 'A12');
+  assert.equal(quotedApprovalCode(reply('6280000000001@s.whatsapp.net', 'A13 - July - batal\nPrivate Group, Sen 14 Des 09:00'), ME), 'A13');
   assert.equal(quotedApprovalCode(reply('6281234@s.whatsapp.net', 'A5: dari admin lain'), ME), '');
   assert.equal(quotedApprovalCode(reply('6280000000001@s.whatsapp.net', 'Laporan harian A5'), ME), '');
   assert.equal(quotedApprovalCode({ conversation: 'A5: tanpa balasan' }, ME), '');
