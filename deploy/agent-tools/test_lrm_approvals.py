@@ -24,6 +24,11 @@ os.environ["LRMAGENT_DD_API_BASE"] = "http://dd.test"
 os.environ["LRMAGENT_DD_API_TOKEN"] = "tok"
 os.environ.pop("LRMAGENT_APPROVAL_BRANCHES", None)
 import lrm_approvals as q  # noqa: E402
+import lrm_sysalert as alert  # noqa: E402
+
+alert.STATE_FILE = tempfile.mktemp(suffix=".json")
+ALERTS = []
+alert.send = ALERTS.append
 
 FAILS = []
 
@@ -557,19 +562,36 @@ def broken():
 
 q.api_pending = broken
 run(T(11, 9, 10))
-check("system error -> one line to the owner, nothing to a group", fake.group == [] and fake.owner == ["Approval Queue: sistem Daily Dose HTTP 500. Antrean ditunda sampai bisa dicek lagi."])
+check("system error -> nothing right away, nothing to a group", fake.group == [] and fake.owner == [] and ALERTS == [])
+check("system error -> recorded in plain Indonesian", alert.load()["items"]["approvals:api:Daily Dose"]["text"] == "API approval Daily Dose tidak bisa diakses")
+
+
+def missing():
+    raise q.ApiError("The route api/v1/agent/approvals could not be found.", 404)
+
+
+q.api_pending = missing
+run(T(11, 11, 15))
+check("still down 2 hours later -> one short line, no English", ALERTS == [
+    "Masalah sistem: API approval Daily Dose tidak ditemukan sejak 11 Des 09:10. Perlu: developer cek endpoint."])
+fake.install()
+run(T(11, 11, 30))
+check("API answers again -> resolved", bool(alert.load()["items"]["approvals:api:Daily Dose"]["resolved"]))
 
 # Hold when the model fails
 fake = fresh()
 fake.reqs["h1"] = request("h1", package={"sessionsLeftAfter": 5})
 q.hold("Your AI provider account has run out of credit")
 run(T(11, 9, 10))
-check("held: no question to the group, the owner told once", fake.group == [] and len(fake.owner) == 1 and fake.owner[0].startswith("Approval Queue ditahan"))
+held = alert.load()["items"]["approvals:model"]
+check("held: no question to the group, nothing to the owner yet", fake.group == [] and fake.owner == []
+      and held["text"].startswith("Approval Queue ditahan karena saldo model habis") and held["action"] == "isi saldo model")
 q.hold("again")
-check("held twice -> still one message", len(fake.owner) == 1)
+check("held twice -> still nothing sent", fake.owner == [] and len(ALERTS) == 1)
 q.resume()
 run(T(11, 9, 11))
-check("resumed: the question goes out", len(fake.group) == 1 and fake.owner[-1] == "Approval Queue jalan lagi: model Lorium sudah menjawab.")
+check("resumed: the question goes out, the hold is resolved", len(fake.group) == 1 and fake.owner == []
+      and bool(alert.load()["items"]["approvals:model"]["resolved"]))
 
 # Drive file
 s = q.load()

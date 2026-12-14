@@ -38,6 +38,7 @@ COPY deploy/agent-tools/lrm_activity_api.py /app/channel/web/api/lrm_activity.py
 COPY deploy/agent-tools/lrm_google.py /app/agent/lrm_google.py
 COPY deploy/agent-tools/lrm_drive_notes.py /app/agent/lrm_drive_notes.py
 COPY deploy/agent-tools/lrm_followups.py /app/agent/lrm_followups.py
+COPY deploy/agent-tools/lrm_sysalert.py /app/agent/lrm_sysalert.py
 COPY deploy/agent-tools/lrm_owner.py /app/agent/lrm_owner.py
 COPY deploy/agent-tools/lrm_plans.py /app/agent/lrm_plans.py
 COPY deploy/agent-tools/lrm_skills.py /app/agent/lrm_skills.py

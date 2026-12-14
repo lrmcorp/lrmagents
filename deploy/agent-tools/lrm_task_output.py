@@ -111,15 +111,45 @@ def classify(raw, session_id=None):
     return ("final", candidate)
 
 
-def note_failed(agent_id, task, reason):
-    """Tell the owner a scheduled run failed and sent nothing. Never raises."""
+def _sysalert():
     try:
-        from agent import lrm_activity
-        name = lrm_activity._agent_name(agent_id)
-        label = (task or {}).get("name") or (task or {}).get("id") or "a scheduled task"
-        lrm_activity._notify_owner(
-            agent_id,
-            f"⚠️ Scheduled report failed ({name}): {reason}. Task: {label}. Nothing was sent.",
-        )
+        from agent import lrm_sysalert
+    except ImportError:
+        import lrm_sysalert
+    return lrm_sysalert
+
+
+def _reason(reason):
+    """(Indonesian reason, action) for a failed run's English reason."""
+    low = str(reason or "").lower()
+    if "access denied" in low or "could not reach the data" in low:
+        return "data yang dibutuhkan tidak bisa dibuka", "cek akses agen ke data tersebut"
+    if "stopped after" in low:
+        return "melewati batas waktu", None
+    if "thinking" in low:
+        return "hasilnya bukan laporan akhir", None
+    return "tidak menghasilkan laporan", None
+
+
+def note_failed(agent_id, task, reason):
+    """A scheduled run failed and sent nothing: lrm_sysalert tells the owner if it keeps failing. Never raises."""
+    try:
+        try:
+            from agent import lrm_activity
+            name = lrm_activity._agent_name(agent_id)
+        except Exception:
+            name = agent_id or "agen"
+        label = (task or {}).get("name") or (task or {}).get("id") or "Tugas terjadwal"
+        why, action = _reason(reason)
+        _sysalert().report(f"task:{(task or {}).get('id') or label}", f"{label} ({name}) tidak terkirim: {why}",
+                           action, tally=True)
+    except Exception:
+        pass
+
+
+def note_ok(task):
+    """The task produced a report again."""
+    try:
+        _sysalert().resolved(f"task:{(task or {}).get('id') or (task or {}).get('name')}")
     except Exception:
         pass

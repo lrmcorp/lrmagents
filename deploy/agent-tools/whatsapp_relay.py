@@ -102,29 +102,28 @@ def report_guard(action, receivers, text):
             for r in others]
 
 
-def _notify_owner(agent_id, text):
-    """(ok, error) for a message to the agent's owner through the gateway. Never raises."""
-    token = str(conf().get("external_api_token") or "")
-    request = urllib.request.Request(
-        f"{GATEWAY_URL}/whatsapp/internal/notify-owner",
-        data=json.dumps({"agentId": agent_id, "text": text}).encode(), method="POST",
-        headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"})
+def _sysalert():
     try:
-        with urllib.request.urlopen(request, timeout=30) as response:
-            response.read()
-        return True, ""
-    except Exception as e:
-        return False, str(e)[:160]
+        from agent import lrm_sysalert
+    except ImportError:
+        import lrm_sysalert
+    return lrm_sysalert
 
 
 def hold_for_owner(agent_id, names, text):
-    """Send a report that failed the prefix check to the owner only; returns the History note."""
+    """Hold a report that failed the prefix check (lrm_sysalert tells the owner if it keeps happening);
+    returns the History note."""
     prefix = report_prefix()
     who = ", ".join(names)
-    ok, why = _notify_owner(agent_id, f"⚠️ Not sent to {who}: the result did not start with {prefix}.\n\n{text}")
-    logger.warning(f"[WhatsAppRelay] report held for the owner, missing {prefix!r}; not sent to {who}")
-    return (f"\n\nNot delivered to {who}: the result did not start with {prefix}. "
-            + ("Sent to the owner only." if ok else f"Sending it to the owner failed too ({why})."))
+    _sysalert().report(f"relay:prefix:{agent_id}", f"Laporan ke {who} tidak terkirim karena formatnya tidak sesuai", tally=True)
+    logger.warning(f"[WhatsAppRelay] report held, missing {prefix!r}; not sent to {who}")
+    return f"\n\nNot delivered to {who}: the result did not start with {prefix}. Kept in History only."
+
+
+def _report_ok(action, agent_id, text):
+    prefix = report_prefix()
+    if prefix and (action or {}).get("type") == "agent_task" and text.lstrip().upper().startswith(prefix.upper()):
+        _sysalert().resolved(f"relay:prefix:{agent_id}")
 
 
 class WhatsAppRelay:
@@ -161,6 +160,7 @@ class WhatsAppRelay:
         if held:
             self.delivery_note = hold_for_owner(self.agent_id, held, text)
             return
+        _report_ok(self.action, self.agent_id, text)
         refused = self._post(text, swallow_refusal=True, mentions=_mentions_for(self.action, text))
         # A refusal is final (no retry), so History must say it was not delivered.
         self.delivery_note = (f"\n\nNot delivered: the WhatsApp gateway refused it ({refused})" if refused
@@ -336,11 +336,12 @@ class FanOut:
             return
         targets = self.targets()
         held = report_guard(self.action, targets, text)
+        agent = (targets[0][len(SESSION_PREFIX):].partition(":")[0]
+                 if targets and targets[0].startswith(SESSION_PREFIX) else instance_agent(self.action.get("instance_id")))
         if held:
-            agent = (targets[0][len(SESSION_PREFIX):].partition(":")[0]
-                     if targets and targets[0].startswith(SESSION_PREFIX) else instance_agent(self.action.get("instance_id")))
             self.delivery_note = hold_for_owner(agent, held, text)
             return
+        _report_ok(self.action, agent, text)
         names = {r["receiver"]: r["name"] for r in task_recipients()}
         mentions = _mentions_for(self.action, text)
         transient = False

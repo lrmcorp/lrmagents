@@ -5,7 +5,7 @@ lists the points that need an admin answer; they are kept in lrm_followups.json 
 Every round the admins' newer messages are checked against the open points (the model judges each one);
 an answered point becomes SELESAI and is never chased again. Each day at 10:00 WIB, points open for 24
 hours or more go to their branch group in one message through Lorium's number, and points open for 48
-hours or more go to the owner's own chat in one list. Errors reach the owner only, at most once an hour.
+hours or more go to the owner's own chat in one list. Errors go to lrm_sysalert, never to a group.
 
 FOLLOWUP_TEST_MODE=true sends the group message to the owner instead, marked with the group it was meant
 for, and does not count it as a chase.
@@ -23,8 +23,10 @@ from common.log import logger
 
 try:
     from agent import lrm_drive_notes as notes
+    from agent import lrm_sysalert as alert
 except ImportError:
     import lrm_drive_notes as notes
+    import lrm_sysalert as alert
 
 AGENT = os.environ.get("LORIUM_AGENT", "default").strip() or "default"
 TEST_MODE = os.environ.get("FOLLOWUP_TEST_MODE", "").strip().lower() in ("1", "true", "yes", "on")
@@ -71,7 +73,7 @@ def _clean(text, words=None):
 
 
 # Store: {"points": {id: point}, "extracted": {report key: at}, "next": n, "chaseDay": "YYYY-MM-DD",
-#         "chasedGroups": {day: [jid]}, "ownerDay": day, "toldAt": seconds}
+#         "chasedGroups": {day: [jid]}, "ownerDay": day}
 def _path():
     from config import get_data_root
     return Path(get_data_root()) / "lrm_followups.json"
@@ -255,17 +257,6 @@ def gateway(path, body):
         return json.loads(r.read() or b"{}")
 
 
-def tell_owner(store, text, send, now):
-    """One plain line to the owner's own chat, at most once an hour; never to a group."""
-    if now - float(store.get("toldAt") or 0) < 3600:
-        return
-    store["toldAt"] = now
-    try:
-        send("/whatsapp/internal/notify-owner", {"agentId": AGENT, "text": text})
-    except Exception as e:  # noqa: BLE001
-        logger.warning(f"[Followups] owner not told: {type(e).__name__}")
-
-
 def run_once(journal=None, send=None, model=None, now=None, store=None, persist=None):
     """One round; returns what was sent as [(where, text)]. Arguments other than now are for tests."""
     now = now or time.time()
@@ -282,10 +273,11 @@ def run_once(journal=None, send=None, model=None, now=None, store=None, persist=
             with urllib.request.urlopen(req, timeout=30) as r:
                 journal = json.loads(r.read()).get("groups") or []
         except Exception as e:  # noqa: BLE001 - nothing is chased without the latest admin messages
-            tell_owner(store, f"Tagihan poin laporan: catatan grup dari WhatsApp tidak terbaca ({type(e).__name__}). Dicoba ulang 5 menit lagi.", send, now)
-            persist(store)
+            logger.warning(f"[Followups] journal not read: {type(e).__name__}")
+            alert.report("followups:journal", "Catatan grup WhatsApp untuk tagihan poin laporan tidak terbaca", retrying=True, now=now)
             return []
-    sent, failed = [], ""
+    alert.resolved("followups:journal", now)
+    sent, failed = [], None
     groups = [g for g in journal if notes.wanted(g.get("name") or g.get("jid"))]
     for group in groups:
         for report, start, _after in notes.cases(group):
@@ -295,19 +287,22 @@ def run_once(journal=None, send=None, model=None, now=None, store=None, persist=
             try:
                 extract(store, group, key, report, start, now, model)
             except notes.ModelError as e:
-                failed = f"poin laporan grup {group.get('name')} ({start:%H:%M}) tidak bisa dibaca: {e}"
+                failed = (group, f"Poin laporan grup {alert.group_name(group.get('name'))} ({start:%H:%M}) tidak bisa dibaca", e)
                 break
         if failed:
             break
         try:
             check(store, group, now, model)
         except notes.ModelError as e:
-            failed = f"jawaban admin grup {group.get('name')} tidak bisa diperiksa: {e}"
+            failed = (group, f"Jawaban admin grup {alert.group_name(group.get('name'))} tidak bisa diperiksa", e)
             break
+        alert.resolved(f"followups:model:{group.get('jid')}", now)
     store["points"] = {k: p for k, p in (store.get("points") or {}).items() if now - p["since"] < KEEP}
     store["extracted"] = {k: t for k, t in (store.get("extracted") or {}).items() if now - t < KEEP}
     if failed:
-        tell_owner(store, f"Tagihan poin laporan: {failed}. Tagihan ke grup menunggu sampai ini berhasil; dicoba ulang 5 menit lagi.", send, now)
+        reason, action = alert.model_problem(failed[2])
+        alert.report(f"followups:model:{failed[0].get('jid')}", f"{failed[1]}: {reason}; tagihan ke grup menunggu",
+                     action, retrying=True, now=now)
     persist(store)
 
     t = datetime.datetime.fromtimestamp(now, WIB)
@@ -331,9 +326,12 @@ def run_once(journal=None, send=None, model=None, now=None, store=None, persist=
                 for p in due:
                     p.setdefault("chased", []).append(now)
         except Exception as e:  # noqa: BLE001 - the other groups still go; this one is tried again next round
-            tell_owner(store, f"Tagihan poin laporan ke grup {due[0]['group']} gagal terkirim ({type(e).__name__}). Dicoba ulang 5 menit lagi.", send, now)
+            logger.warning(f"[Followups] chase to {jid} not sent: {type(e).__name__}")
+            alert.report(f"followups:send:{jid}", f"Tagihan poin laporan ke grup {alert.group_name(due[0]['group'])} gagal terkirim",
+                         retrying=True, now=now)
             persist(store)
             return sent
+        alert.resolved(f"followups:send:{jid}", now)
         done.append(jid)
         persist(store)  # saved per group, so a restart never sends the same chase twice
     if store.get("ownerDay") != today:

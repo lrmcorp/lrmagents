@@ -222,27 +222,26 @@ def compose(group, report, start, after, update=False, post=None, chase=""):
     prompt = _PROMPT.format(group=group, when=when, form=form, report=report["text"][:6000],
                             after="\n".join(_line(e) for e in after)[:8000] or "(belum ada)",
                             chase=chase or _NO_CHASE)
+    alert = sysalert()
     try:
-        return scrub(fill_lorium_fields(ask(prompt, post), chase or _NO_CHASE))
+        text = scrub(fill_lorium_fields(ask(prompt, post), chase or _NO_CHASE))
     except ModelError as e:
         why = str(e)
-    _tell_owner(f"Analisa laporan grup {group} ({when}) gagal: {why}. Saya coba lagi otomatis di putaran berikutnya.")
+    else:
+        alert.resolved(f"drive-notes:model:{group}")
+        return text
+    reason, action = alert.model_problem(why)
+    alert.report(f"drive-notes:model:{group}", f"Analisa laporan grup {alert.group_name(group)} ({when}) gagal: {reason}",
+                 action, retrying=True)
     return f"Analisa gagal: {why}"
 
 
-_last_told = {"at": 0}
-
-
-def _tell_owner(text):
-    """A failed analysis goes to the owner's own chat only (never a group), at most once an hour."""
-    if time.time() - _last_told["at"] < 3600:
-        return
-    _last_told["at"] = time.time()
+def sysalert():
     try:
-        from agent import lrm_activity
-        lrm_activity._notify_owner("default", "\u26a0\ufe0f " + text)
-    except Exception:
-        pass
+        from agent import lrm_sysalert
+    except ImportError:
+        import lrm_sysalert
+    return lrm_sysalert
 
 
 def file_name(start, group):
@@ -398,8 +397,10 @@ def _loop():
             done = run_once()
             if done:
                 logger.info(f"[DriveNotes] wrote {len(done)} file(s): {', '.join(done)}")
+            sysalert().resolved("drive-notes:round")
         except Exception as e:  # noqa: BLE001 - try again next round
             logger.warning(f"[DriveNotes] round failed: {type(e).__name__}: {str(e)[:160]}")
+            sysalert().report("drive-notes:round", "Catatan laporan grup belum bisa ditulis ke Drive", retrying=True)
         time.sleep(EVERY)
 
 

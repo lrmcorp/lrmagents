@@ -771,7 +771,7 @@ patch("agent/tools/scheduler/integration.py", '            reply = agent_bridge.
 # Time limit and Stop button (agent/lrm_task_runs.py guard): a hung run no longer holds one of the 4
 # task slots forever. A stopped run delivers nothing and keeps its failed row; rows a restart left Running close.
 patch(_integ, '            reply.content = payload\n',
-      '            if _lrm_runs.stopped():\n                return True\n            reply.content = payload\n', root=app)
+      '            if _lrm_runs.stopped():\n                return True\n            _lrm_out.note_ok(task)\n            reply.content = payload\n', root=app)
 patch(_integ, '                _lrm_out.note_failed(agent_id, task, payload)\n',
       '                if not _lrm_runs.stopped():\n                    _lrm_out.note_failed(agent_id, task, payload)\n', root=app)
 patch(_integ, '    sink: Dict[str, str] = {"run_id": run[1]} if run is not None else {}\n',

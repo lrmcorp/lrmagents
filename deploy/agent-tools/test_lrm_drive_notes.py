@@ -17,6 +17,12 @@ _mod("config").conf = lambda: {"deepseek_api_key": "sk-test"}
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 os.environ["LRMAGENT_DRIVE_GROUPS"] = "daily dose gg"
 import lrm_drive_notes as n  # noqa: E402
+import lrm_sysalert as alert  # noqa: E402
+import tempfile  # noqa: E402
+
+alert.STATE_FILE = tempfile.mktemp(suffix=".json")
+told = []
+alert.send = told.append
 
 FAILS = []
 
@@ -119,10 +125,12 @@ def http_fail(body):
 
 check("a refused model is not retried", n.compose("G", cs[0][0], cs[0][1], [], post=http_fail) == "Grup: Z"
       and tried == [n.MODEL, n.FALLBACKS[0]])
-told = []
-n._tell_owner = lambda text: told.append(text)
-check("all models empty -> one line and the owner told", n.compose("G", cs[0][0], cs[0][1], [], post=lambda b: {"choices": [{"message": {"content": ""}, "finish_reason": "length"}]})
-      .startswith("Analisa gagal: jawaban model kosong") and told and "G" in told[0])
+told.clear()
+check("all models empty -> one line, recorded, the owner not told yet", n.compose("G", cs[0][0], cs[0][1], [], post=lambda b: {"choices": [{"message": {"content": ""}, "finish_reason": "length"}]})
+      .startswith("Analisa gagal: jawaban model kosong") and not told
+      and alert.load()["items"]["drive-notes:model:G"]["text"].startswith("Analisa laporan grup G"))
+n.compose("G", cs[0][0], cs[0][1], [], post=lambda b: {"choices": [{"message": {"content": "Grup: G"}}]})
+check("a later analysis for that group resolves it", bool(alert.load()["items"]["drive-notes:model:G"]["resolved"]))
 
 # A file that failed is analysed again and rewritten on a later round.
 st = {}

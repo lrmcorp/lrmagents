@@ -20,6 +20,12 @@ os.environ["LRMAGENT_DRIVE_GROUPS"] = "all"
 os.environ.pop("FOLLOWUP_TEST_MODE", None)
 import lrm_drive_notes as n  # noqa: E402
 import lrm_followups as f  # noqa: E402
+import lrm_sysalert as alert  # noqa: E402
+import tempfile  # noqa: E402
+
+alert.STATE_FILE = tempfile.mktemp(suffix=".json")
+ALERTS = []
+alert.send = ALERTS.append
 
 FAILS = []
 
@@ -196,13 +202,18 @@ m4.broken = True
 f.run_once([new], g4, m4, sec(14, 10, 1), s4)
 f.run_once([new], g4, m4, sec(14, 10, 6), s4)
 check("model failure -> no chase", g4.to_groups() == [] and s4["points"]["F1"]["chased"] == [] and s4.get("chaseDay") != "2026-12-14")
-check("model failure -> owner told once, one line, no group", len(g4.to_owner()) == 1 and "\n" not in g4.to_owner()[0]
-      and "NEW MGT" in g4.to_owner()[0])
+check("model failure -> nothing to the owner right away, no group", g4.to_owner() == [] and ALERTS == [])
+item = alert.load()["items"]["followups:model:n@g.us"]
+check("model failure -> recorded by name, plain line", item["count"] == 2 and "NEW MGT - ADM" in item["text"]
+      and "@" not in item["text"] and "\n" not in item["text"])
+f.run_once([new], g4, m4, sec(14, 12, 2), s4)
+check("still failing 2 hours later -> one line to the owner", len(ALERTS) == 1 and "NEW MGT - ADM" in ALERTS[0])
 m4.broken = False
 m4.answers = {"F1": {"id": "F1", "answered": True, "msg": 1, "note": "Tono: Maya konfirmasi Selasa"}}
-f.run_once([new], g4, m4, sec(14, 10, 11), s4)
+f.run_once([new], g4, m4, sec(14, 12, 7), s4)
 check("next round verifies first, then sends nothing for the answered point", g4.to_groups() == [] and s4["points"]["F1"]["status"] == "SELESAI"
       and s4["chaseDay"] == "2026-12-14")
+check("model answers again -> resolved", bool(alert.load()["items"]["followups:model:n@g.us"]["resolved"]))
 
 # The gateway refusing a group: the owner hears of it, the point is not marked, retried next round.
 m5, g5, s5 = Model(), Gateway(), {}
@@ -215,6 +226,7 @@ f.run_once([grp], g5, m5, sec(14, 10, 1), s5)
 g5.fail = False
 f.run_once([grp], g5, m5, sec(14, 10, 6), s5)
 check("send failure -> retried next round, chased once", len(g5.to_groups()) == 1 and s5["points"]["F1"]["chased"] == [sec(14, 10, 6)])
+check("send failure -> recorded, then resolved", bool(alert.load()["items"]["followups:send:g@g.us"]["resolved"]) and len(ALERTS) == 1)
 
 # Drive notes: Analisa Lorium and Tindakan never "Belum ada"; the chase and the answer show up.
 fu = {"points": {}, "extracted": {}}

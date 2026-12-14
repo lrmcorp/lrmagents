@@ -91,9 +91,17 @@ def main():
     agent.lrm_activity = types.SimpleNamespace(_agent_name=lambda a: "Lorium",
                                                _notify_owner=lambda a, text: told.append((a, text)))
     sys.modules["agent"], sys.modules["agent.lrm_activity"] = agent, agent.lrm_activity
+    import tempfile
+    import lrm_sysalert as alert
+    alert.STATE_FILE = tempfile.mktemp(suffix=".json")
+    alert.send = told.append
     outcome, reason = out.classify("")
-    out.note_failed("lorium", {"name": "Laporan harian"}, reason)
-    fails += check("failed run -> owner only", (outcome, len(told), "Nothing was sent" in told[0][1]), ("failed", 1, True))
+    out.note_failed("lorium", {"id": "t1", "name": "Laporan harian"}, reason)
+    item = alert.load()["items"]["task:t1"]
+    fails += check("failed run -> recorded, nothing sent yet", (outcome, told, item["text"]),
+                   ("failed", [], "Laporan harian (Lorium) tidak terkirim: tidak menghasilkan laporan"))
+    out.note_ok({"id": "t1"})
+    fails += check("next good run -> resolved", bool(alert.load()["items"]["task:t1"]["resolved"]), True)
     del sys.modules["agent"], sys.modules["agent.lrm_activity"]
 
     print("FAILED" if fails else "ALL PASSED")

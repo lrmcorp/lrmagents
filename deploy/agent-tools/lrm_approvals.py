@@ -102,6 +102,7 @@ class ApiError(Exception):
     def __init__(self, message, status=0):
         super().__init__(message)
         self.status = status
+        self.system = ""
 
 
 def enabled():
@@ -980,9 +981,13 @@ def _split(request_id):
 
 def _api(method, path, body=None, system="dd"):
     base, token, name = SYSTEMS[system]
-    if not (base and token):
-        raise ApiError(f"sistem {name} belum disambungkan")
-    return _http(method, base + path, body, {"Authorization": f"Bearer {token}"})
+    try:
+        if not (base and token):
+            raise ApiError(f"sistem {name} belum disambungkan")
+        return _http(method, base + path, body, {"Authorization": f"Bearer {token}"})
+    except ApiError as e:
+        e.system = name
+        raise
 
 
 def api_pending():
@@ -1168,16 +1173,27 @@ def drive_text(case):
 
 # Actions
 
-def _notify_error(state, key, text, now):
-    """An error line for the owner, at most once an hour per kind. Never to a group."""
-    sent = state.setdefault("errors", {})
-    if now - sent.get(key, 0) < HOUR:
-        return
-    sent[key] = now
+def _sysalert():
     try:
-        send_owner(f"Approval Queue: {text}")
-    except Exception as e:  # noqa: BLE001
-        logger.warning(f"[Approvals] owner not told: {e}")
+        from agent import lrm_sysalert
+    except ImportError:
+        import lrm_sysalert
+    return lrm_sysalert
+
+
+def _api_down(e, now):
+    """An API error goes to lrm_sysalert as a short Indonesian line; the raw message stays in the log."""
+    logger.warning(f"[Approvals] API error: {e.status} {str(e)[:200]}")
+    name = e.system or "Daily Dose"
+    if e.status == 404:
+        text, action = f"API approval {name} tidak ditemukan", "developer cek endpoint"
+    elif e.status in (401, 403):
+        text, action = f"API approval {name} menolak akses", "cek token API approval"
+    elif "belum disambungkan" in str(e):
+        text, action = f"API approval {name} belum disambungkan", "isi alamat dan token API di server"
+    else:
+        text, action = f"API approval {name} tidak bisa diakses", None
+    _sysalert().report(f"approvals:api:{name}", text, action, retrying=action is None, now=now)
 
 
 def poll(state, now):
@@ -1858,7 +1874,7 @@ def open_from_admin(group_branch, args, now=None):
         try:
             items = [r for r in api_pending() if r.get("id") and same_branch(branch_name(r), group_branch)]
         except ApiError as e:
-            _notify_error(state, "api", f"sistem Daily Dose {e}.", now)
+            _api_down(e, now)
             save(state)
             return {"reply": "Sistem sedang tidak bisa dicek. Permintaan ini saya teruskan ke owner.", "code": ""}
         code = str(args.get("code") or "").upper()
@@ -1983,7 +1999,7 @@ def _answer_one(state, case, answer, args, now):
     try:
         req = api_get(case["id"])
     except ApiError as e:
-        _notify_error(state, "api", f"sistem Daily Dose {e}.", now)
+        _api_down(e, now)
         _to_decision(case, now, "sistem tidak bisa dicek ulang")
         return "forwarded"
     result = audit(req, case["claims"], case["adminTexts"], now=now)
@@ -2016,9 +2032,9 @@ def hold(reason, now=None):
         first = not state.get("held")
         state["held"] = {"reason": str(reason)[:300], "at": now}
         save(state)
-    if first:
-        send_owner(f"Approval Queue ditahan: model Lorium tidak bisa menjawab ({str(reason)[:200]}). "
-                   "Tidak ada yang dikirim ke grup atau di-approve otomatis sampai model jalan lagi.")
+    why, action = _sysalert().model_problem(reason)
+    _sysalert().report("approvals:model", f"Approval Queue ditahan karena {why}; tidak ada yang dikirim ke grup", action,
+                       retrying=action is None, now=now)
     return first
 
 
@@ -2029,7 +2045,7 @@ def resume():
             return False
         state["held"] = None
         save(state)
-    send_owner("Approval Queue jalan lagi: model Lorium sudah menjawab.")
+    _sysalert().resolved("approvals:model")
     return True
 
 
@@ -2043,6 +2059,8 @@ def run_once(now=None):
             if now - state.get("lastPoll", 0) >= POLL_EVERY - 5:
                 poll(state, now)
                 state["lastPoll"] = now
+                for _, _, name in SYSTEMS.values():
+                    _sysalert().resolved(f"approvals:api:{name}", now)
             for case in state["cases"].values():
                 if case["status"] in OPEN:
                     track_version(case, now)
@@ -2050,15 +2068,18 @@ def run_once(now=None):
                 try:
                     read_claude(state, now)
                     state["lastClaude"] = now
+                    _sysalert().resolved("approvals:claude", now)
                 except Exception as e:  # noqa: BLE001 - without Claude the digest still goes out after 70 minutes
                     logger.warning(f"[Approvals] Claude folder not read: {type(e).__name__}: {str(e)[:200]}")
-                    _notify_error(state, "claude", f"file tinjauan Claude di Drive tidak bisa dibaca ({type(e).__name__}).", now)
+                    _sysalert().report("approvals:claude", "File tinjauan Claude untuk approval di Drive tidak bisa dibaca",
+                                       retrying=True, now=now)
             tick(state, now)
+            _sysalert().resolved("approvals:loop", now)
         except ApiError as e:
-            _notify_error(state, "api", f"sistem Daily Dose {e}. Antrean ditunda sampai bisa dicek lagi.", now)
-        except Exception as e:  # noqa: BLE001 - keep the loop alive; the owner hears once an hour
+            _api_down(e, now)
+        except Exception as e:  # noqa: BLE001 - keep the loop alive; lrm_sysalert tells the owner if it lasts
             logger.warning(f"[Approvals] round failed: {type(e).__name__}: {str(e)[:200]}")
-            _notify_error(state, "loop", f"putaran gagal ({type(e).__name__}). Detail di log LRMagent.", now)
+            _sysalert().report("approvals:loop", "Putaran Approval Queue gagal", "developer cek log LRMagent", now=now)
         try:
             sync_drive(state)
         except Exception as e:  # noqa: BLE001

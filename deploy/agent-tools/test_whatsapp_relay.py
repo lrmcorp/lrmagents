@@ -22,6 +22,12 @@ _mod("config").conf = lambda: {"external_api_token": "t"}
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import whatsapp_relay as wr  # noqa: E402
+import lrm_sysalert as alert  # noqa: E402
+import tempfile  # noqa: E402
+
+alert.STATE_FILE = tempfile.mktemp(suffix=".json")
+ALERTS = []
+alert.send = ALERTS.append
 
 PASS = {"f": 0}
 
@@ -148,11 +154,14 @@ ch = run(None, AI, good)
 check("valid report fan-out -> both", sorted(c for c, _ in SENT), ["628111@s.whatsapp.net", "64225802322@s.whatsapp.net"])
 ch = run(None, AI, bad)
 check("missing prefix fan-out -> nobody", SENT, [])
-check("missing prefix -> owner only, with note",
-      OWNER[0].startswith("⚠️ Not sent to Reyner: the result did not start with *LAPORAN.") and "500" in OWNER[0], True)
-check("missing prefix noted in History", "Not delivered to Reyner" in ch.delivery_note and "owner only" in ch.delivery_note, True)
+held = alert.load()["items"]["relay:prefix:default"]
+check("missing prefix -> nothing to the owner right away, recorded in Indonesian",
+      (OWNER, ALERTS, held["text"], held["resolved"]), ([], [], "Laporan ke Reyner tidak terkirim karena formatnya tidak sesuai", None))
+check("missing prefix noted in History", "Not delivered to Reyner" in ch.delivery_note and "History only" in ch.delivery_note, True)
 ch = run(wr.relay_for(REY), {"type": "agent_task", "receiver": REY}, bad)
-check("missing prefix single -> owner only", (SENT, len(OWNER)), ([], 1))
+check("missing prefix single -> nobody", (SENT, len(OWNER), alert.load()["items"]["relay:prefix:default"]["count"]), ([], 0, 2))
+ch = run(wr.relay_for(REY), {"type": "agent_task", "receiver": REY}, good)
+check("a report delivered again -> resolved", bool(alert.load()["items"]["relay:prefix:default"]["resolved"]), True)
 ch = run(wr.relay_for(OWN), {"type": "agent_task", "receiver": OWN}, bad)
 check("owner-only task unaffected", ([c for c, _ in SENT], OWNER, ch.delivery_note), (["64225802322@s.whatsapp.net"], [], ""))
 ch = run(wr.relay_for(REY), {"type": "send_message", "receiver": REY}, types.SimpleNamespace(content="Ingat rapat jam 3"))
