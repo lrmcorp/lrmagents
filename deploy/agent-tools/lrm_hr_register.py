@@ -67,12 +67,12 @@ def approvers():
 
 FORM = "\n".join([
     "Nama lengkap:", "Nama panggilan:", "No WA:", "Email (opsional):", "Cabang:", "Jabatan:",
-    "Status (tetap/kontrak/freelance/harian):", "Tanggal mulai:", "Shift (P/S/M/fleksibel):", "Gaji pokok / fee per hari:",
+    "Status (tetap/kontrak/training):", "Tanggal mulai:", "Shift (P/S/M/fleksibel/kantor):", "Gaji pokok per bulan:",
 ])
 FIELDS = ["fullName", "nickname", "phone", "email", "branch", "position", "status", "startDate", "shift", "salary"]
 LABELS = {"fullName": "Nama lengkap", "nickname": "Nama panggilan", "phone": "No WA", "email": "Email",
           "branch": "Cabang", "position": "Jabatan", "status": "Status", "startDate": "Tanggal mulai",
-          "shift": "Shift", "salary": "Gaji pokok / fee per hari", "username": "Username"}
+          "shift": "Shift", "salary": "Gaji pokok per bulan", "username": "Username"}
 # Longest first, so "nama panggilan" wins over "nama".
 _ALIASES = sorted([
     ("nama lengkap", "fullName"), ("nama", "fullName"), ("nama panggilan", "nickname"), ("panggilan", "nickname"),
@@ -84,8 +84,8 @@ _ALIASES = sorted([
     ("nik", "_secret"), ("ktp", "_secret"), ("no ktp", "_secret"), ("npwp", "_secret"), ("rekening", "_secret"),
     ("no rek", "_secret"), ("nomor rekening", "_secret"), ("no rekening", "_secret"), ("bank", "_secret"),
 ], key=lambda a: -len(a[0]))
-STATUSES = ["tetap", "kontrak", "freelance", "harian"]
-SHIFTS = ["P", "S", "M", "fleksibel"]
+STATUSES = ["tetap", "kontrak", "training"]
+SHIFTS = ["P", "S", "M", "fleksibel", "kantor"]
 SECRET_NOTE = ("NIK, NPWP dan nomor rekening tidak dikirim lewat WhatsApp, jadi tidak disimpan. "
                "Karyawan mengisinya sendiri di sistem setelah login.")
 
@@ -204,6 +204,8 @@ def _opts(items):
     out = []
     for it in items or []:
         if isinstance(it, dict):
+            if it.get("supported") is False:  # listed by the HRD system but not available (e.g. freelance)
+                continue
             value = it.get("id", it.get("value", it.get("code", it.get("name"))))
             labels = [it.get(k) for k in ("name", "code", "value", "label")] + list(it.get("aliases") or [])
             out.append((value, [norm(x) for x in labels if x not in (None, "")], str(it.get("name") or it.get("label") or value)))
@@ -429,7 +431,7 @@ def validate(draft, now):
             if n:
                 values[field] = n
             else:
-                problems.append(f"{label}: '{shown}' tidak bisa dibaca. Tulis seperti 4.500.000 atau 150rb.")
+                problems.append(f"{label}: '{shown}' tidak bisa dibaca. Tulis seperti 4.500.000 atau 4,5jt.")
     return values, problems
 
 
@@ -446,7 +448,7 @@ def summary_lines(values, username):
         f"Nama lengkap: {values['fullName']}", f"Nama panggilan: {values['nickname']}", f"No WA: {values['phone']}",
         f"Email: {values.get('email') or '-'}", f"Cabang: {values['branch'][1]}", f"Jabatan: {values['position'][1]}",
         f"Status: {values['status'][1]}", f"Tanggal mulai: {date_label(values['startDate'])}", f"Shift: {values['shift'][1]}",
-        f"Gaji pokok / fee per hari: {money(values['salary'])}", f"Username: {username}",
+        f"Gaji pokok per bulan: {money(values['salary'])}", f"Username: {username}",
     ]
 
 

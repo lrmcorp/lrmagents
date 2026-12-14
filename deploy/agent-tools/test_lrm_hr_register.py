@@ -45,7 +45,7 @@ OPTIONS = {
     "branches": [{"id": 1, "name": "Daily Dose GG", "aliases": ["DD GG"]}, {"id": 2, "name": "Sunrise GG"},
                  {"id": 3, "name": "Daily Dose SBY", "aliases": ["Surabaya"]}],
     "positions": [{"id": 10, "name": "Coach"}, {"id": 11, "name": "Front Desk"}, {"id": 12, "name": "Head Coach"}],
-    "statuses": ["tetap", "kontrak", "freelance", "harian"],
+    "statuses": [{"value": "tetap", "label": "tetap", "supported": True}, {"value": "kontrak", "label": "kontrak", "supported": True}, {"value": "training", "label": "training", "supported": True}, {"value": "freelance", "label": "freelance", "supported": False}],
     "shifts": [{"code": "P", "name": "Pagi"}, {"code": "S", "name": "Siang"}, {"code": "M", "name": "Malam"},
                {"code": "fleksibel", "name": "Fleksibel"}],
 }
@@ -110,10 +110,10 @@ No WA: 0812-7777-0003
 Email (opsional):
 Cabang: dd gg
 Jabatan: coach
-Status (tetap/kontrak/freelance/harian): Kontrak
+Status (tetap/kontrak/training): Kontrak
 Tanggal mulai: 15 Des 2026
-Shift (P/S/M/fleksibel): P
-Gaji pokok / fee per hari: 4,5jt"""
+Shift (P/S/M/fleksibel/kantor): P
+Gaji pokok per bulan: 4,5jt"""
 
 # Parsing and single checks
 
@@ -138,15 +138,15 @@ check("username: free", hr.pick_username("Rina Sari") == "rina.sari")
 
 F.reset()
 r = hr.handle("", "KARYAWAN BARU", owner=True, now=T0)
-check("start: the form, ready to copy", r.startswith("Nama lengkap:\nNama panggilan:\nNo WA:") and "Gaji pokok / fee per hari:" in r)
+check("start: the form, ready to copy", r.startswith("Nama lengkap:\nNama panggilan:\nNo WA:") and "Gaji pokok per bulan:" in r)
 r = hr.handle("", "Nama lengkap: Andi Wijaya\nCabang: GG\nStatus: magang\nTanggal mulai: besok\nShift: X\nGaji pokok: banyak\nJabatan: kepala\nNo WA: 12", owner=True, now=T0 + 60)
 check("ask-back: one message, each problem on its own line", r.startswith("Data belum lengkap."))
 check("ask-back: ambiguous branch", "Cabang: 'GG' cocok dengan 2 cabang: Daily Dose GG, Sunrise GG. Tulis yang mana." in r)
 check("ask-back: empty field", "Nama panggilan: belum diisi." in r)
-check("ask-back: status", "Status: 'magang' tidak dikenal. Pilih tetap, kontrak, freelance atau harian." in r)
+check("ask-back: status", "Status: 'magang' tidak dikenal. Pilih tetap, kontrak atau training." in r)
 check("ask-back: date", "Tanggal mulai: 'besok' tidak bisa dibaca." in r)
 check("ask-back: shift", "Shift: 'X' tidak dikenal. Pilih Pagi, Siang, Malam atau Fleksibel." in r)
-check("ask-back: salary", "Gaji pokok / fee per hari: 'banyak' tidak bisa dibaca." in r)
+check("ask-back: salary", "Gaji pokok per bulan: 'banyak' tidak bisa dibaca." in r)
 check("ask-back: position not found lists the options", "Jabatan: 'kepala' tidak ditemukan. Pilihan: Coach, Front Desk, Head Coach." in r)
 check("ask-back: phone", "No WA: '12' bukan nomor WhatsApp yang benar." in r)
 check("ask-back: email is optional", "Email" not in r)
@@ -155,7 +155,7 @@ r = hr.handle("", "Cabang: Daily Dose GG\nNama panggilan: Andi\nStatus: kontrak\
 check("corrections merge into the draft: summary", r.startswith("Ringkasan karyawan baru:") and "Cabang: Daily Dose GG" in r and "Jabatan: Head Coach" in r)
 check("summary: username with the collision number", "Username: andi.wijaya2" in r)
 check("summary: asks OK or BATAL", r.endswith("Balas OK untuk membuat akun, atau BATAL."))
-check("summary: money and date", "Gaji pokok / fee per hari: Rp 4.500.000" in r and "Tanggal mulai: 15 Des 2026" in r)
+check("summary: money and date", "Gaji pokok per bulan: Rp 4.500.000" in r and "Tanggal mulai: 15 Des 2026" in r)
 check("a chat message while a draft is open still goes to the agent", hr.handle("", "jadwal besok apa?", owner=True, now=T0 + 150) is None)
 r = hr.handle("", "OK", owner=True, now=T0 + 180)
 body = F.created[-1] if F.created else {}
