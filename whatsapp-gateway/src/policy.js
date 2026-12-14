@@ -445,9 +445,11 @@ export function approvalReply(text) {
 // The owner's answer to Lorium's Approval Queue: "OK semua", "OK A12 A13", "TOLAK A14 alasan",
 // "TANYA A14 pertanyaan". Starts with OK/TOLAK/TANYA and names a code (or OK semua); LRMagent
 // parses the rest and asks back when it is unclear. "tolak semua" stays the vault's "no all".
+// "OK K3" / "TOLAK K3 alasan" decides a KARYAWAN BARU registration.
 export function approvalQueueReply(text) {
   const t = String(text ?? '').trim();
   if (/^tutup\s+(semua\b|\d)/i.test(t)) return true; // closing points on the ">48 jam" list
+  if (/^(ok|oke|tolak)\s+K\d{1,4}\b/i.test(t)) return true;
   return /^(ok|oke|tolak|tanya)\b/i.test(t) && (/\bA\d{1,4}\b/i.test(t) || /^(ok|oke)\s+semua\b/i.test(t));
 }
 

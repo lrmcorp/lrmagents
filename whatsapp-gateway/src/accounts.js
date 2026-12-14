@@ -13,7 +13,7 @@ import makeWASocket, {
   makeCacheableSignalKeyStore,
   useMultiFileAuthState,
 } from 'baileys';
-import { approvalQueue, ask, decideApproval, speak } from './cowagent.js';
+import { approvalQueue, ask, decideApproval, hrRegister, speak } from './cowagent.js';
 import { notePrompt, relayPrompt } from './designated.js';
 import { GroupJournal } from './journal.js';
 import { MonitorLog } from './monitor.js';
@@ -99,6 +99,9 @@ export function useDesignated(d) { directory = d; }
 export const LORIUM = process.env.LORIUM_AGENT || 'default';
 let queueCall = approvalQueue;
 export function useApprovalQueue(fn) { queueCall = fn; }
+let hrCall = hrRegister;
+let hrOffUntil = 0;
+export function useHrRegister(fn) { hrCall = fn; hrOffUntil = 0; }
 let approvalsHeld = false;
 
 class Account {
@@ -365,6 +368,19 @@ class Account {
     return approvalQueueReply(messageText(msg.message));
   }
 
+  // KARYAWAN BARU: private texts to Lorium's number, with the sender's phone (owner: may be ''). LRMagent
+  // decides who may use it; anything it does not answer is handled exactly as before.
+  hrSender(sock, msg, fromOwner) {
+    if (this.agentId !== LORIUM || !msg.message || msg.batched || msg.hrChecked || Date.now() < hrOffUntil) return null;
+    const chat = msg.key?.remoteJid || '';
+    if (!/@(s\.whatsapp\.net|lid)$/.test(chat) || this.sentIds.has(msg.key?.id) || this.seen.has(msg.key?.id)) return null;
+    if (!fromOwner && msg.key?.fromMe) return null;
+    const text = messageText(msg.message);
+    if (!text.trim() || mediaKind(msg.message)) return null;
+    const phone = senderPhone(msg.key) || this.lidPhone.get(chat) || '';
+    return fromOwner || phone ? { phone, text } : null;
+  }
+
   enqueue(sock, msg) {
     const chat = msg.key?.remoteJid || '';
     if (chat.endsWith('@lid') && !msg.key?.fromMe) {
@@ -385,6 +401,19 @@ class Account {
           return this.send(sock, chat, r.message);
         })
         .catch((e) => { log.error({ err: e.message }, 'approval queue reply failed'); this.enqueue(sock, Object.assign(msg, { approvalChecked: true })); });
+      return;
+    }
+    const hr = this.hrSender(sock, msg, fromOwner);
+    if (hr) {
+      hrCall(hr.phone, hr.text, fromOwner)
+        .then((r) => {
+          if (r?.status === 'off') hrOffUntil = Date.now() + 10 * 60_000;
+          if (r?.status !== 'success' || !r.message) return this.enqueue(sock, Object.assign(msg, { hrChecked: true }));
+          this.seen.add(msg.key.id);
+          // Its text may echo what a stranger typed: never turn it into file attachments.
+          return this.send(sock, chat, r.message, undefined, undefined, { files: false });
+        })
+        .catch((e) => { log.error({ err: e.message }, 'karyawan baru failed'); this.enqueue(sock, Object.assign(msg, { hrChecked: true })); });
       return;
     }
     // Several quick texts in a row become one request, so the agent answers the whole thought.
@@ -602,9 +631,9 @@ class Account {
     }
   }
 
-  async send(sock, chat, text, quoted, mentions) {
+  async send(sock, chat, text, quoted, mentions, { files: attach = true } = {}) {
     if (this.monitoring) throw Object.assign(new Error('this number is monitor-only: it never sends'), { status: 403 });
-    const { text: body, files } = extractLocalFiles(text, FILE_ROOTS);
+    const { text: body, files } = attach ? extractLocalFiles(text, FILE_ROOTS) : { text, files: [] };
     const parts = chunks(toWhatsApp(body));
     let lastId = '';
     for (let i = 0; i < parts.length; i += 1) {
@@ -857,6 +886,22 @@ export class Accounts {
       if (!error.partial) this.deliveries.delete(key);
       throw error;
     }
+  }
+
+  // KARYAWAN BARU only: a private message from Lorium's number to any WhatsApp number (the new employee's
+  // login, the requester's result, an approver's request). Never a group; no file attachments.
+  async hrSend(phone, text) {
+    const account = this.get(LORIUM);
+    if (!account || account.status !== 'connected' || !account.sock) throw Object.assign(new Error('Lorium\'s WhatsApp is not connected'), { status: 503 });
+    const number = digits(phone);
+    if (!/^62\d{8,13}$/.test(number)) throw Object.assign(new Error('not an Indonesian phone number'), { status: 400 });
+    if (!text.trim()) throw Object.assign(new Error('empty text'), { status: 400 });
+    const chat = `${number}@s.whatsapp.net`;
+    if (typeof account.sock.onWhatsApp === 'function') {
+      const [found] = await account.sock.onWhatsApp(chat).catch(() => [null]);
+      if (found && !found.exists) throw Object.assign(new Error('this number is not on WhatsApp'), { status: 404 });
+    }
+    return { messageId: await account.send(account.sock, chat, text, undefined, undefined, { files: false }) };
   }
 
   // A designated contact wrote back to some agent's number. Nothing goes back to them:

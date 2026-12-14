@@ -86,6 +86,12 @@ export async function approvalQueue(op, body = {}) {
   return json(response);
 }
 
+// KARYAWAN BARU: a private text to Lorium's number. LRMagent decides who may use it and answers
+// {status: 'success', message} for its own replies, or 'ignored' / 'off' to handle the text as before.
+export async function hrRegister(phone, text, owner) {
+  return approvalQueue('hr', { phone, text, owner });
+}
+
 // Text to an Ogg/Opus voice note, through LRMagent's text-to-speech. null when it is not set up.
 export async function speak(text) {
   const response = await fetch(`${BASE}/api/lrm/tts`, {

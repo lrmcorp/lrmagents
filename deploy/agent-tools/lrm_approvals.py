@@ -1818,6 +1818,12 @@ def _ask(state, case, question, now, groups=None):
     return f"Pertanyaan {code} diteruskan ke admin {short_branch(case['branch'])}."
 
 
+def is_hr_code(text):
+    """OK/TOLAK with a KARYAWAN BARU code (K3) and no Approval Queue code."""
+    t = str(text or "")
+    return bool(re.match(r"(?i)^\s*(ok|oke|tolak)\s+k\d{1,4}\b", t)) and not re.search(r"(?i)\ba\d{1,4}\b", t)
+
+
 def owner_reply(text, now=None, groups=None):
     """Handle the owner's reply. Returns the message for the owner, or None when the text is not one."""
     now = now or time.time()
@@ -1827,6 +1833,12 @@ def owner_reply(text, now=None, groups=None):
         except ImportError:
             import lrm_followups
         return lrm_followups.owner_close(text, now)
+    if is_hr_code(text):
+        try:
+            from agent import lrm_hr_register
+        except ImportError:
+            import lrm_hr_register
+        return lrm_hr_register.owner_reply(text, now)
     parsed = parse_reply(text)
     if parsed is None:
         return None

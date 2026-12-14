@@ -205,6 +205,16 @@ async function route(req, res) {
       return send(res, error.status || 503, { error: error.message });
     }
   }
+  if (url.pathname === '/whatsapp/internal/hr-send') {
+    if (req.method !== 'POST') return send(res, 405, { error: 'method not allowed' });
+    if (!internalCaller(req)) return send(res, 403, { error: 'internal endpoint' });
+    const body = await readJson(req);
+    try {
+      return send(res, 200, { ok: true, ...(await accounts.hrSend(String(body.phone || ''), String(body.text || '').slice(0, 4000))) });
+    } catch (error) {
+      return send(res, error.status || 503, { error: error.message });
+    }
+  }
   if (url.pathname === '/whatsapp/internal/notify-owner') {
     if (req.method !== 'POST') return send(res, 405, { error: 'method not allowed' });
     if (!internalCaller(req)) return send(res, 403, { error: 'internal endpoint' });

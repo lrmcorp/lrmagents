@@ -7,7 +7,8 @@ import { approvalQueueReply } from '../src/policy.js';
 
 process.env.DATA_DIR = await fs.mkdtemp(path.join(os.tmpdir(), 'wa-queue-'));
 process.env.LOG_LEVEL = 'silent';
-const { Accounts, LORIUM, useApprovalQueue, useDesignated } = await import('../src/accounts.js');
+const { Accounts, LORIUM, useApprovalQueue, useDesignated, useHrRegister } = await import('../src/accounts.js');
+useHrRegister(async () => ({ status: 'ignored' }));
 
 const ME = '6280000000001:7@s.whatsapp.net';
 const OWNER = '6281111111111';
@@ -37,8 +38,8 @@ const message = (chat, text, extra = {}) => ({ key: { remoteJid: chat, id: `m${n
 const settle = () => new Promise((resolve) => setTimeout(resolve, 20));
 
 test('approvalQueueReply: OK/TOLAK/TANYA with a code, or OK semua', () => {
-  for (const t of ['OK semua', 'ok A12 A13', 'Oke a12', 'TOLAK A14 member hadir', 'tanya A14 kenapa?', 'TOLAK A14']) assert.equal(approvalQueueReply(t), true, t);
-  for (const t of ['ok', 'ok sip', 'tolak semua', 'yes all', 'halo A12', 'okay A12', 'YES K7QP']) assert.equal(approvalQueueReply(t), false, t);
+  for (const t of ['OK semua', 'ok A12 A13', 'Oke a12', 'TOLAK A14 member hadir', 'tanya A14 kenapa?', 'TOLAK A14', 'OK K3', 'tolak k12 data salah']) assert.equal(approvalQueueReply(t), true, t);
+  for (const t of ['ok', 'ok sip', 'tolak semua', 'yes all', 'halo A12', 'okay A12', 'YES K7QP', 'TANYA K3', 'ok K3X']) assert.equal(approvalQueueReply(t), false, t);
 });
 
 test("the owner's private chat with Lorium's number: OK A12 goes to the queue, never to the model", async () => {
