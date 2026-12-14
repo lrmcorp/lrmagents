@@ -146,7 +146,8 @@ check("chased again the next day", len(gw.to_groups()) == 2 and len(store["point
 owner = gw.to_owner()
 check("owner list once, after the chase", len(owner) == 1 and gw.sent[-1][0].endswith("/notify-owner") and owner[0] ==
       "Belum dijawab admin (>48 jam)\n1. Daily Dose PIK2 - ADM: Josephine - belum dihubungi soal perpanjangan paket "
-      "(sejak Sab 12 Des 20:00; ditagih Sen 14 Des 10:01, Sel 15 Des 10:01)")
+      "(sejak Sab 12 Des 20:00; ditagih Sen 14 Des 10:01, Sel 15 Des 10:01)\n"
+      "Balas TUTUP 1 3 atau TUTUP semua kalau tidak perlu ditagih lagi.")
 run(sec(15, 10, 30))
 check("owner list not repeated that day", len(gw.to_owner()) == 1 and len(gw.to_groups()) == 2)
 
@@ -277,6 +278,25 @@ mixed = {"jid": PIK, "name": "x", "entries": [
 cs = n.cases(mixed)
 check("chase post is not merged into the report", len(cs) == 1 and cs[0][0]["text"] == "Laporan 10:00" and cs[0][2][0]["kind"] == "reply")
 check("no phone number in a point", f._clean("hubungi 0812-3456-7890 segera") == "hubungi [nomor] segera")
+
+# The owner closes points from the >48h list with TUTUP.
+import pathlib  # noqa: E402
+_tmp = pathlib.Path(tempfile.mkdtemp())
+f._path = lambda: _tmp / "lrm_followups.json"
+pts = {"F1": {"id": "F1", "group": "G", "since": 1, "status": "OPEN", "name": "Josephine", "problem": "x", "jid": "j"},
+       "F2": {"id": "F2", "group": "G", "since": 2, "status": "OPEN", "name": "", "problem": "y", "jid": "j"}}
+check("owner list tells how to close", "TUTUP 1 3" in f.owner_text(list(pts.values())))
+f.save({"points": pts, "ownerList": ["F1", "F2"]})
+check("TUTUP with numbers", f.owner_close("TUTUP 2 9") == "Ditutup, tidak ditagih lagi: 2. Nomor 9 tidak ada di daftar.")
+check("TUTUP without a number asks", f.owner_close("tutup").startswith("Tulis nomor"))
+st = f.load()
+f._apply_closed(st, 5)
+check("closed point is SELESAI, the other stays open", st["points"]["F2"]["status"] == "SELESAI" and st["points"]["F1"]["status"] == "OPEN")
+f.owner_close("Tutup semua")
+st = f.load()
+f._apply_closed(st, 5)
+check("TUTUP semua closes all", all(p["status"] == "SELESAI" for p in st["points"].values()))
+check("other text is not TUTUP", f.owner_close("ok A1") is None)
 
 print("FAILED" if FAILS else "ALL PASSED")
 sys.exit(1 if FAILS else 0)

@@ -1821,6 +1821,12 @@ def _ask(state, case, question, now, groups=None):
 def owner_reply(text, now=None, groups=None):
     """Handle the owner's reply. Returns the message for the owner, or None when the text is not one."""
     now = now or time.time()
+    if re.match(r"(?i)^\s*tutup\b", str(text or "")):
+        try:
+            from agent import lrm_followups
+        except ImportError:
+            import lrm_followups
+        return lrm_followups.owner_close(text, now)
     parsed = parse_reply(text)
     if parsed is None:
         return None

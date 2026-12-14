@@ -92,6 +92,55 @@ def save(store):
     tmp.replace(_path())
 
 
+def _closed_path():
+    return _path().with_name("lrm_followups_closed.json")
+
+
+def _apply_closed(store, now):
+    """Points the owner closed with TUTUP (kept in their own file so a running round cannot overwrite them)."""
+    try:
+        closed = json.loads(_closed_path().read_text())
+    except Exception:
+        return
+    for pid, at in closed.items():
+        p = (store.get("points") or {}).get(pid)
+        if p and p["status"] != "SELESAI":
+            p.update(status="SELESAI", answeredAt=at, note="ditutup owner")
+
+
+def owner_close(text, now=None):
+    """The owner's "TUTUP 1 3" / "TUTUP semua" on the last >48h list. Returns the reply, or None if not one."""
+    m = re.match(r"(?i)^\s*tutup\b(.*)", str(text or ""), re.S)
+    if not m:
+        return None
+    now = now or time.time()
+    listed = load().get("ownerList") or []
+    if not listed:
+        return "Tidak ada daftar Belum dijawab admin yang bisa ditutup."
+    rest = m.group(1)
+    if re.search(r"(?i)\bsemua\b", rest):
+        picks = list(range(1, len(listed) + 1))
+    else:
+        picks = sorted({int(n) for n in re.findall(r"\b\d{1,3}\b", rest)})
+    bad = [n for n in picks if not 1 <= n <= len(listed)]
+    picks = [n for n in picks if 1 <= n <= len(listed)]
+    if not picks:
+        return f"Tulis nomor dari daftar terakhir (1 sampai {len(listed)}), misalnya TUTUP 1 3, atau TUTUP semua."
+    try:
+        closed = json.loads(_closed_path().read_text())
+    except Exception:
+        closed = {}
+    for n in picks:
+        closed[listed[n - 1]] = now
+    tmp = _closed_path().with_suffix(".tmp")
+    tmp.write_text(json.dumps(closed))
+    tmp.replace(_closed_path())
+    out = "Ditutup, tidak ditagih lagi: " + ", ".join(str(n) for n in picks) + "."
+    if bad:
+        out += " Nomor " + ", ".join(str(n) for n in bad) + " tidak ada di daftar."
+    return out
+
+
 def _points(store, jid=None, status=None):
     return [p for p in (store.get("points") or {}).values()
             if (jid is None or p["jid"] == jid) and (status is None or p["status"] == status)]
@@ -239,12 +288,17 @@ def chase_text(points):
     return "\n".join(lines)
 
 
+def owner_order(points):
+    return sorted(points, key=lambda p: (p["group"], p["since"]))
+
+
 def owner_text(points):
     lines = ["Belum dijawab admin (>48 jam)"]
-    for i, p in enumerate(sorted(points, key=lambda p: (p["group"], p["since"])), 1):
+    for i, p in enumerate(owner_order(points), 1):
         chased = ", ".join(when(t) for t in p.get("chased") or []) or "belum"
         who = f"{p['name']} - {p['problem']}" if p["name"] else p["problem"]
         lines.append(f"{i}. {p['group']}: {who} (sejak {when(p['since'])}; ditagih {chased})")
+    lines.append("Balas TUTUP 1 3 atau TUTUP semua kalau tidak perlu ditagih lagi.")
     return "\n".join(lines)
 
 
@@ -265,6 +319,7 @@ def run_once(journal=None, send=None, model=None, now=None, store=None, persist=
         store = load()
         persist = persist or save
     persist = persist or (lambda s: None)
+    _apply_closed(store, now)
     if journal is None:
         from config import conf
         req = urllib.request.Request(f"{notes.GATEWAY}/whatsapp/internal/journal?hours=72",
@@ -341,6 +396,7 @@ def run_once(journal=None, send=None, model=None, now=None, store=None, persist=
             try:
                 send("/whatsapp/internal/notify-owner", {"agentId": AGENT, "text": text})
                 sent.append(("owner", text))
+                store["ownerList"] = [p["id"] for p in owner_order(late)]
             except Exception as e:  # noqa: BLE001
                 logger.warning(f"[Followups] owner list not sent: {type(e).__name__}")
                 return sent

@@ -447,6 +447,7 @@ export function approvalReply(text) {
 // parses the rest and asks back when it is unclear. "tolak semua" stays the vault's "no all".
 export function approvalQueueReply(text) {
   const t = String(text ?? '').trim();
+  if (/^tutup\s+(semua\b|\d)/i.test(t)) return true; // closing points on the ">48 jam" list
   return /^(ok|oke|tolak|tanya)\b/i.test(t) && (/\bA\d{1,4}\b/i.test(t) || /^(ok|oke)\s+semua\b/i.test(t));
 }
 
