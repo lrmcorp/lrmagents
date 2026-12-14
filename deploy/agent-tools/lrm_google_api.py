@@ -119,6 +119,12 @@ except Exception as _e:  # never stop the console from starting
     logger.warning(f"[MorningBrief] scheduler not started: {_e}")
 
 try:
+    from agent import lrm_followups as _followups
+    _followups.start()
+except Exception as _e:  # never stop the console from starting
+    logger.warning(f"[Followups] not started: {_e}")
+
+try:
     from agent import lrm_memory as _m
     _m.start()
 except Exception as _e:  # never stop the console from starting

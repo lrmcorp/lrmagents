@@ -1,0 +1,376 @@
+"""Lorium chases the report points the branch admins have not answered.
+
+From each operational report (10:00, 15:00, 20:00 WIB) in the groups the Drive notes cover, the model
+lists the points that need an admin answer; they are kept in lrm_followups.json under the data root.
+Every round the admins' newer messages are checked against the open points (the model judges each one);
+an answered point becomes SELESAI and is never chased again. Each day at 10:00 WIB, points open for 24
+hours or more go to their branch group in one message through Lorium's number, and points open for 48
+hours or more go to the owner's own chat in one list. Errors reach the owner only, at most once an hour.
+
+FOLLOWUP_TEST_MODE=true sends the group message to the owner instead, marked with the group it was meant
+for, and does not count it as a chase.
+"""
+import datetime
+import json
+import os
+import re
+import threading
+import time
+import urllib.request
+from pathlib import Path
+
+from common.log import logger
+
+try:
+    from agent import lrm_drive_notes as notes
+except ImportError:
+    import lrm_drive_notes as notes
+
+AGENT = os.environ.get("LORIUM_AGENT", "default").strip() or "default"
+TEST_MODE = os.environ.get("FOLLOWUP_TEST_MODE", "").strip().lower() in ("1", "true", "yes", "on")
+CHASE_HOUR = 10
+CHASE_UNTIL = 13          # a chase missed by a restart still goes out before 13:00, never later that day
+CHASE_AFTER = 24 * 3600
+OWNER_AFTER = 48 * 3600
+EXTRACT_AFTER = 50 * 60   # a report in parts is complete 45 minutes after its hour
+KEEP = 21 * 86400
+EVERY = 300
+WIB = notes.WIB
+DAYS = ["Sen", "Sel", "Rab", "Kam", "Jum", "Sab", "Min"]
+MONTHS = ["Jan", "Feb", "Mar", "Apr", "Mei", "Jun", "Jul", "Agu", "Sep", "Okt", "Nov", "Des"]
+HEADER = notes.CHASE_HEADER
+
+
+def when(ts):
+    """Sen 12 Des 20:00 (WIB) for a Unix time in seconds."""
+    t = datetime.datetime.fromtimestamp(ts, WIB)
+    return f"{DAYS[t.weekday()]} {t.day} {MONTHS[t.month - 1]} {t:%H:%M}"
+
+
+def _day(ts):
+    return datetime.datetime.fromtimestamp(ts, WIB).date().isoformat()
+
+
+def next_chase(since, now):
+    """When a point from `since` is first chased, as "besok 10:00", "hari ini 10:00" or "Sel 15 Des 10:00"."""
+    due = datetime.datetime.fromtimestamp(since + CHASE_AFTER, WIB)
+    at = due.replace(hour=CHASE_HOUR, minute=0, second=0, microsecond=0)
+    if at < due:
+        at += datetime.timedelta(days=1)
+    today = datetime.datetime.fromtimestamp(now, WIB).date()
+    if at.date() == today + datetime.timedelta(days=1):
+        return "besok 10:00"
+    if at.date() == today:
+        return "hari ini 10:00"
+    return when(at.timestamp())
+
+
+def _clean(text, words=None):
+    text = re.sub(r"\s+", " ", notes.scrub(str(text or ""))).strip().rstrip(".")
+    return " ".join(text.split()[:words]) if words else text
+
+
+# Store: {"points": {id: point}, "extracted": {report key: at}, "next": n, "chaseDay": "YYYY-MM-DD",
+#         "chasedGroups": {day: [jid]}, "ownerDay": day, "toldAt": seconds}
+def _path():
+    from config import get_data_root
+    return Path(get_data_root()) / "lrm_followups.json"
+
+
+def load():
+    try:
+        return json.loads(_path().read_text())
+    except Exception:
+        return {}
+
+
+def save(store):
+    tmp = _path().with_suffix(".tmp")
+    tmp.write_text(json.dumps(store, ensure_ascii=False))
+    tmp.replace(_path())
+
+
+def _points(store, jid=None, status=None):
+    return [p for p in (store.get("points") or {}).values()
+            if (jid is None or p["jid"] == jid) and (status is None or p["status"] == status)]
+
+
+def report_status(key, start, now, store):
+    """(text for the Drive note's Analisa/Tindakan fields, events signature) for one report."""
+    mine = [p for p in _points(store) if key in p.get("reports", [])]
+    events = [[p["id"], p["status"], len(p.get("chased") or [])] for p in sorted(mine, key=lambda p: p["id"])]
+    if not mine:
+        if key in (store.get("extracted") or {}):
+            return "Tidak ada poin laporan yang perlu ditagih ke admin", events
+        return f"Belum ditagih; ditagih otomatis {next_chase(start.timestamp(), now)} jika belum dijawab", events
+    names = lambda ps: ", ".join(p["name"] or p["problem"] for p in ps)  # noqa: E731
+    parts = []
+    chased = [p for p in mine if p["status"] == "OPEN" and p.get("chased")]
+    for at in sorted({p["chased"][-1] for p in chased}):
+        parts.append(f"Ditagih ke grup {when(at)}, belum dijawab: {names([p for p in chased if p['chased'][-1] == at])}")
+    waiting = [p for p in mine if p["status"] == "OPEN" and not p.get("chased")]
+    if waiting:
+        parts.append(f"Belum ditagih; ditagih otomatis {next_chase(min(p['since'] for p in waiting), now)} "
+                     f"jika belum dijawab: {names(waiting)}")
+    done = [p for p in mine if p["status"] == "SELESAI"]
+    if done:
+        parts.append("Sudah dijawab admin: " + ", ".join(f"{p['name'] or p['problem']} ({when(p['answeredAt'])})" for p in done))
+    return ". ".join(parts), events
+
+
+def report_lines(key, store):
+    """One line per point of a report, for the status block appended to its Drive note."""
+    out = []
+    for p in sorted((p for p in _points(store) if key in p.get("reports", [])), key=lambda p: p["id"]):
+        head = f"- {p['name']} - {p['problem']}" if p["name"] else f"- {p['problem']}"
+        if p["status"] == "SELESAI":
+            out.append(f"{head}: SELESAI, dijawab admin {when(p['answeredAt'])}" + (f" ({p['note']})" if p.get("note") else ""))
+        elif p.get("chased"):
+            out.append(f"{head}: ditagih ke grup {', '.join(when(t) for t in p['chased'])}, belum dijawab")
+        else:
+            out.append(f"{head}: belum ditagih")
+    return "\n".join(out) or "Tidak ada poin laporan yang perlu ditagih ke admin"
+
+
+_EXTRACT = """Dari laporan operasional Lorium di grup WhatsApp "{group}" di bawah, daftar poin yang perlu dijawab atau ditindaklanjuti admin cabang: member atau lead yang perlu dihubungi, masalah yang perlu kepastian, pertanyaan untuk admin.
+Aturan:
+- Hanya poin yang tertulis di laporan. Jangan menambah poin, nama atau fakta.
+- Lewati poin yang di laporan sudah tertulis selesai atau beres.
+- Tanpa nomor telepon, password, atau detail penyakit (tulis "alasan kesehatan").
+- name: nama member/lead persis seperti tertulis di laporan, "" kalau poinnya tidak tentang satu orang.
+- problem: masalahnya, paling banyak 12 kata.
+- need: apa yang harus dijawab admin, paling banyak 12 kata.
+- same_as: id dari POIN TERBUKA kalau orang dan masalahnya sama, selain itu "".
+Jawab hanya JSON: {{"points": [{{"name": "", "problem": "", "need": "", "same_as": ""}}]}}, atau {{"points": []}}.
+
+POIN TERBUKA DI GRUP INI:
+{open}
+
+LAPORAN ({when} WIB):
+{report}"""
+
+_CHECK = """Poin laporan di grup WhatsApp "{group}" yang menunggu jawaban admin, lalu pesan admin di grup itu.
+Untuk setiap poin, nilai apakah admin sudah menjawab atau menyelesaikannya: jawaban jelas tentang orang dan masalah itu (sudah dihubungi dan hasilnya, sudah beres, kabar terbaru, atau alasan tidak bisa). Sapaan, "oke", "siap", atau "nanti dicek" tanpa hasil belum dihitung jawaban.
+Hanya pesan yang waktunya sesudah "sejak" poin itu yang dihitung.
+msg: nomor pesan yang menjawab, 0 kalau belum. note: inti jawaban dengan nama admin, paling banyak 15 kata, "" kalau belum. Tanpa nomor telepon.
+Jawab hanya JSON: {{"answers": [{{"id": "F1", "answered": false, "msg": 0, "note": ""}}]}}, satu entri per poin.
+
+POIN:
+{points}
+
+PESAN ADMIN:
+{messages}"""
+
+
+def _json(key):
+    def parse(text):
+        data = json.loads(text[text.index("{"):text.rindex("}") + 1])
+        items = data[key]
+        if not isinstance(items, list):
+            raise ValueError(key)
+        return [i for i in items if isinstance(i, dict)]
+    return parse
+
+
+def _named_in(name, report):
+    """A point's name must appear in the report; the model may not bring in anyone else."""
+    words = [w for w in re.findall(r"\w+", name.lower()) if len(w) >= 3]
+    return bool(words) and all(w in report.lower() for w in words)
+
+
+def extract(store, group, key, report, start, now, model=None):
+    """New points of one report into the store (or the report added to matching open points)."""
+    jid, name = group.get("jid"), group.get("name") or group.get("jid")
+    opened = _points(store, jid, "OPEN")
+    listing = "\n".join(f"{p['id']} | {p['name'] or '-'} | {p['problem']}" for p in opened) or "(tidak ada)"
+    items = notes.ask(_EXTRACT.format(group=name, open=listing, when=start.strftime("%H:%M"), report=report["text"][:6000]),
+                      model, parse=_json("points"), tag="Followups")
+    points = store.setdefault("points", {})
+    for item in items:
+        same = points.get(str(item.get("same_as") or ""))
+        if same and same["jid"] == jid and same["status"] == "OPEN":
+            if key not in same["reports"]:
+                same["reports"].append(key)
+            continue
+        who, problem, need = _clean(item.get("name"), 6), _clean(item.get("problem"), 16), _clean(item.get("need"), 16)
+        if not problem or (who and not _named_in(who, report["text"])):
+            continue
+        store["next"] = int(store.get("next") or 0) + 1
+        pid = f"F{store['next']}"
+        points[pid] = {"id": pid, "jid": jid, "group": name, "report": key, "reports": [key], "since": start.timestamp(),
+                       "name": who, "problem": problem, "need": need or "kabar terbaru", "status": "OPEN",
+                       "chased": [], "answeredAt": None, "note": "", "checkedUpTo": 0, "created": now}
+    store.setdefault("extracted", {})[key] = now
+
+
+def check(store, group, now, model=None):
+    """Mark the open points of a group the admins have answered since their last check; True when any were checked."""
+    jid, name = group.get("jid"), group.get("name") or group.get("jid")
+    said = sorted((e for e in group.get("entries", []) if e.get("kind") == "member" and e["at"] / 1000 <= now), key=lambda e: e["at"])
+    due = [p for p in _points(store, jid, "OPEN")
+           if any(e["at"] / 1000 > max(p["since"], p.get("checkedUpTo") or 0) for e in said)]
+    if not due:
+        return False
+    since = min(p["since"] for p in due)
+    msgs = [e for e in said if e["at"] / 1000 > since][-80:]
+    shown = "\n".join(f"[{i}] [{when(e['at'] / 1000)}] {e['who']}: {e['text']}" for i, e in enumerate(msgs, 1))
+    listing = "\n".join(f"{p['id']} | sejak {when(p['since'])} | {p['name'] or '-'} - {p['problem']} | Perlu: {p['need']}" for p in due)
+    answers = notes.ask(_CHECK.format(group=name, points=listing, messages=shown[-8000:]), model, parse=_json("answers"), tag="Followups")
+    verdict = {str(a.get("id")): a for a in answers}
+    upto = msgs[-1]["at"] / 1000
+    for p in due:
+        a = verdict.get(p["id"]) or {}
+        if a.get("answered") is True:
+            n = a.get("msg") if isinstance(a.get("msg"), int) else 0
+            hit = msgs[n - 1] if 1 <= n <= len(msgs) else None
+            if hit is not None and hit["at"] / 1000 > p["since"]:  # it must point at a real message sent after the report
+                p.update(status="SELESAI", answeredAt=hit["at"] / 1000, note=_clean(a.get("note"), 20))
+        p["checkedUpTo"] = upto
+    return True
+
+
+def chase_text(points):
+    lines = [HEADER]
+    for i, p in enumerate(sorted(points, key=lambda p: (p["since"], p["id"])), 1):
+        head = f"{p['name']} - {p['problem']}" if p["name"] else p["problem"]
+        lines.append(f"{i}. {head} (sejak {when(p['since'])}). Perlu: {p['need']}.")
+    return "\n".join(lines)
+
+
+def owner_text(points):
+    lines = ["Belum dijawab admin (>48 jam)"]
+    for i, p in enumerate(sorted(points, key=lambda p: (p["group"], p["since"])), 1):
+        chased = ", ".join(when(t) for t in p.get("chased") or []) or "belum"
+        who = f"{p['name']} - {p['problem']}" if p["name"] else p["problem"]
+        lines.append(f"{i}. {p['group']}: {who} (sejak {when(p['since'])}; ditagih {chased})")
+    return "\n".join(lines)
+
+
+def gateway(path, body):
+    from config import conf
+    req = urllib.request.Request(notes.GATEWAY + path, data=json.dumps(body).encode(), method="POST",
+                                 headers={"Authorization": "Bearer " + str(conf().get("external_api_token") or ""),
+                                          "Content-Type": "application/json"})
+    with urllib.request.urlopen(req, timeout=30) as r:
+        return json.loads(r.read() or b"{}")
+
+
+def tell_owner(store, text, send, now):
+    """One plain line to the owner's own chat, at most once an hour; never to a group."""
+    if now - float(store.get("toldAt") or 0) < 3600:
+        return
+    store["toldAt"] = now
+    try:
+        send("/whatsapp/internal/notify-owner", {"agentId": AGENT, "text": text})
+    except Exception as e:  # noqa: BLE001
+        logger.warning(f"[Followups] owner not told: {type(e).__name__}")
+
+
+def run_once(journal=None, send=None, model=None, now=None, store=None, persist=None):
+    """One round; returns what was sent as [(where, text)]. Arguments other than now are for tests."""
+    now = now or time.time()
+    send = send or gateway
+    if store is None:
+        store = load()
+        persist = persist or save
+    persist = persist or (lambda s: None)
+    if journal is None:
+        from config import conf
+        req = urllib.request.Request(f"{notes.GATEWAY}/whatsapp/internal/journal?hours=72",
+                                     headers={"Authorization": "Bearer " + str(conf().get("external_api_token") or "")})
+        try:
+            with urllib.request.urlopen(req, timeout=30) as r:
+                journal = json.loads(r.read()).get("groups") or []
+        except Exception as e:  # noqa: BLE001 - nothing is chased without the latest admin messages
+            tell_owner(store, f"Tagihan poin laporan: catatan grup dari WhatsApp tidak terbaca ({type(e).__name__}). Dicoba ulang 5 menit lagi.", send, now)
+            persist(store)
+            return []
+    sent, failed = [], ""
+    groups = [g for g in journal if notes.wanted(g.get("name") or g.get("jid"))]
+    for group in groups:
+        for report, start, _after in notes.cases(group):
+            key = f"{group.get('jid')}|{start.isoformat()}"
+            if key in (store.get("extracted") or {}) or now < start.timestamp() + EXTRACT_AFTER:
+                continue
+            try:
+                extract(store, group, key, report, start, now, model)
+            except notes.ModelError as e:
+                failed = f"poin laporan grup {group.get('name')} ({start:%H:%M}) tidak bisa dibaca: {e}"
+                break
+        if failed:
+            break
+        try:
+            check(store, group, now, model)
+        except notes.ModelError as e:
+            failed = f"jawaban admin grup {group.get('name')} tidak bisa diperiksa: {e}"
+            break
+    store["points"] = {k: p for k, p in (store.get("points") or {}).items() if now - p["since"] < KEEP}
+    store["extracted"] = {k: t for k, t in (store.get("extracted") or {}).items() if now - t < KEEP}
+    if failed:
+        tell_owner(store, f"Tagihan poin laporan: {failed}. Tagihan ke grup menunggu sampai ini berhasil; dicoba ulang 5 menit lagi.", send, now)
+    persist(store)
+
+    t = datetime.datetime.fromtimestamp(now, WIB)
+    today = t.date().isoformat()
+    if failed or store.get("chaseDay") == today or not (CHASE_HOUR <= t.hour < CHASE_UNTIL):
+        return sent
+    done = store.setdefault("chasedGroups", {}).setdefault(today, [])
+    for jid in sorted({p["jid"] for p in _points(store, status="OPEN")}):
+        due = [p for p in _points(store, jid, "OPEN") if now - p["since"] >= CHASE_AFTER]
+        if not due or jid in done:
+            continue
+        text = chase_text(due)
+        try:
+            if TEST_MODE:
+                text = f"[TES - seharusnya ke grup {due[0]['group']}]\n{text}"
+                send("/whatsapp/internal/notify-owner", {"agentId": AGENT, "text": text})
+                sent.append(("owner", text))
+            else:
+                send("/whatsapp/internal/send", {"agentId": AGENT, "chat": jid, "text": text})
+                sent.append((jid, text))
+                for p in due:
+                    p.setdefault("chased", []).append(now)
+        except Exception as e:  # noqa: BLE001 - the other groups still go; this one is tried again next round
+            tell_owner(store, f"Tagihan poin laporan ke grup {due[0]['group']} gagal terkirim ({type(e).__name__}). Dicoba ulang 5 menit lagi.", send, now)
+            persist(store)
+            return sent
+        done.append(jid)
+        persist(store)  # saved per group, so a restart never sends the same chase twice
+    if store.get("ownerDay") != today:
+        late = [p for p in _points(store, status="OPEN") if now - p["since"] >= OWNER_AFTER]
+        if late:
+            text = owner_text(late)
+            try:
+                send("/whatsapp/internal/notify-owner", {"agentId": AGENT, "text": text})
+                sent.append(("owner", text))
+            except Exception as e:  # noqa: BLE001
+                logger.warning(f"[Followups] owner list not sent: {type(e).__name__}")
+                return sent
+        store["ownerDay"] = today
+    store["chaseDay"] = today
+    store["chasedGroups"] = {d: v for d, v in store["chasedGroups"].items() if d >= _day(now - 3 * 86400)}
+    persist(store)
+    return sent
+
+
+def _loop():
+    while True:
+        try:
+            out = run_once()
+            if out:
+                logger.info(f"[Followups] sent {len(out)} message(s)")
+        except Exception as e:  # noqa: BLE001 - journal or disk trouble: try again next round
+            logger.warning(f"[Followups] round failed: {type(e).__name__}: {str(e)[:160]}")
+        time.sleep(EVERY)
+
+
+_started = False
+
+
+def start():
+    global _started
+    if _started:
+        return
+    _started = True
+    threading.Thread(target=_loop, name="lrm-followups", daemon=True).start()
+    logger.info(f"[Followups] on for groups: {', '.join(notes.GROUPS)}" + (" (test mode: chases go to the owner)" if TEST_MODE else ""))
