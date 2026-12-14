@@ -275,7 +275,7 @@ def describe(req, full_name=False):
 # The context block that opens every question about a code, to the admin group or the owner:
 #   A13 - July - batal
 #   Private Group, Sen 14 Des 09:00, DD Graha Family SBY
-#   Paket 20 sesi Private Group free 2, sisa 2 jadi 2 dari 22
+#   Paket 20 sesi Private Group free 2, sisa 2 dari 22 (sesi kelas ini belum terpotong), tetap 2 kalau batal disetujui
 
 JENIS = {"cancel": "batal", "reschedule": "reschedule", "session adjustment": "penyesuaian sesi",
          "package extension": "perpanjangan paket", "membership freeze": "freeze"}
@@ -320,6 +320,35 @@ def _class(part):
     return str(part.get("className") or "").strip() or str(part.get("classType") or "").replace("_", " ").strip().title()
 
 
+def _count(value):
+    return value if isinstance(value, (int, float)) and not isinstance(value, bool) else None
+
+
+def session_text(req, detail=False):
+    """The package's sessions before and after the request. Daily Dose deducts a session when the class ends,
+    not when it is booked, so before that sessionsLeft still counts this class and an approved cancel only
+    releases the booking: "sisa 2 dari 22 (sesi kelas ini belum terpotong), tetap 2 kalau batal disetujui".
+    Once deducted, the API's sessionsLeftAfter carries it back: "... (sudah terpotong), jadi 3 ...".
+    detail: the longer wording for the Drive file the reviewer reads."""
+    pkg = req.get("package") if isinstance(req.get("package"), dict) else {}
+    left, after, total = (_count(pkg.get(k)) for k in ("sessionsLeft", "sessionsLeftAfter", "sessionsTotal"))
+    of = f" dari {_num(total)}" if total else ""
+    if left is None:
+        return f"sisa sesudah {_num(after)}{of}" if after is not None else f"total {_num(total)} sesi" if total else ""
+    if after is None:
+        return f"sisa {_num(left)}{of}"
+    if kind(req) != "cancel":
+        return f"sisa {_num(left)} jadi {_num(after)}{of}"
+    back = after - left
+    if back == 0:
+        note = ("sesi kelas ini belum terpotong, jadi tidak ada sesi yang dikembalikan; booking-nya dilepas" if detail
+                else "sesi kelas ini belum terpotong")
+        return f"sisa {_num(left)}{of} ({note}), tetap {_num(after)} kalau batal disetujui"
+    if back > 0:
+        return f"sisa {_num(left)}{of} (sesi kelas ini sudah terpotong), jadi {_num(after)} kalau batal disetujui"
+    return f"sisa {_num(left)}{of}, jadi {_num(after)} kalau batal disetujui"
+
+
 def context_lines(case):
     """Who and what, when and where, the package: one to three lines, a line without data left out."""
     req = case.get("request") if isinstance(case.get("request"), dict) else {}
@@ -337,10 +366,7 @@ def context_lines(case):
             moved = short_branch(t_branch) if t_branch and not same_branch(t_branch, branch) else ""
             to = ", ".join(p for p in (_class(target) or cls, _when(target.get("startAt")), moved) if p)
             when = f"{when} -> {to}" if when else f"-> {to}"
-        left, after, total = (_num(pkg.get(k)) for k in ("sessionsLeft", "sessionsLeftAfter", "sessionsTotal"))
-        of = f" dari {total}" if total else ""
-        count = (f"sisa {left}{f' jadi {after}' if after else ''}{of}" if left else
-                 f"sisa sesudah {after}{of}" if after else f"total {total} sesi" if total else "")
+        count = session_text(req)
     else:
         end, end_after = _end_date(pkg.get("expiresAt")), _end_date(pkg.get("endsAtAfter") or pkg.get("expiresAtAfter"))
         when = (f"Berakhir {end} -> {end_after}" if end and end_after else f"Berakhir {end}" if end else
@@ -483,11 +509,16 @@ def audit(req, claims=None, texts=(), now=None):
             issues.append(_issue("data", f"sisa sesi tidak wajar ({left} ke {after} dari {total})",
                                  f"sisa sesi di sistem {left} jadi {after} dari total {total}, tidak wajar. Mohon dicek."))
         elif k == "cancel":
-            if late and after > left:
+            # An approved cancel gives back nothing when the class was not deducted yet (Daily Dose deducts at
+            # the end of class; the booking only holds the session), or one per participant once it was.
+            back = after - left
+            if late and back > 0:
                 owner.append(f"sesi dikembalikan padahal lewat batas ({left} ke {after})")
-            elif not late and after != left + n:
-                issues.append(_issue("data", f"sisa sesi sesudah {after}, seharusnya {left + n} ({left} + {n} peserta)",
-                                     f"sisa sesi sesudah pembatalan {after}, seharusnya {left + n} ({left} + {n} peserta). Mana yang benar?"))
+            elif back not in (0, n):
+                issues.append(_issue("data", f"sisa sesi sesudah {after}, seharusnya tetap {left} (sesi belum terpotong) "
+                                             f"atau {left + n} ({left} + {n} peserta)",
+                                     f"sisa sesi sesudah pembatalan {after}, seharusnya tetap {left} (sesi kelas ini belum terpotong) "
+                                     f"atau {left + n} ({left} + {n} peserta, sesinya sudah terpotong). Mana yang benar?"))
         elif k == "reschedule" and after != left:
             issues.append(_issue("data", f"sisa sesi berubah saat reschedule ({left} ke {after})",
                                  f"sisa sesi berubah dari {left} ke {after} padahal reschedule. Kenapa?"))
@@ -570,7 +601,8 @@ def question_text(issues, shared=False):
 # Issue kinds whose question carries the case's own numbers, with a wording several codes can share
 # (each code's numbers are in its own context block). Matched on the issue's note.
 _SHARED = [(re.compile(p), text) for p, text in (
-    (r"^sisa sesi sesudah \d", "sisa sesi sesudah pembatalan tidak sesuai jumlah peserta yang batal. Mana yang benar?"),
+    (r"^sisa sesi sesudah \d", ("sisa sesi sesudah pembatalan tidak cocok: tetap kalau sesi kelasnya belum terpotong, "
+                               "bertambah satu per peserta kalau sudah. Mana yang benar?")),
     (r"^sisa sesi berubah saat reschedule", "sisa sesi berubah padahal reschedule. Kenapa?"),
     (r"^sisa sesi tidak wajar", "sisa sesi di sistem tidak wajar. Mohon dicek."),
     (r"^reschedule diajukan", "reschedule diajukan kurang dari 12 jam sebelum kelas. Apa alasannya?"),
@@ -702,22 +734,6 @@ def _to_decision(case, now, why):
 
 # Messages
 
-def recommendation(case):
-    result = case.get("audit") or {}
-    owner = " ".join(result.get("owner") or [])
-    if "perintah atau tautan" in owner:
-        return "Tolak dulu dan tanyakan langsung ke admin: pesannya berisi perintah atau tautan."
-    if "lewat batas" in owner or "setelah kelas mulai" in owner:
-        return "Tolak, pembatalan lewat batas 12 jam (sesi hangus), kecuali Bapak memberi pengecualian."
-    if case.get("decisionWhy") == "admin tidak menjawab dalam 2 jam":
-        return "Tahan, admin belum menjelaskan anomalinya."
-    if result.get("issues"):
-        return "Cek anomalinya dulu; approve hanya jika penjelasan admin bisa diterima."
-    if owner:
-        return "Keputusan Bapak; data lain di sistem cocok."
-    return "Approve jika penjelasan admin bisa diterima."
-
-
 def request_text(req):
     """What is asked, without the member: "Batal 3 peserta, Private Group Sab 12 Des 08:00"."""
     if membership(req):
@@ -751,43 +767,123 @@ def placement(case):
     return "ok"
 
 
-def digest_line(n, case):
-    req = case["request"]
+# Advice labels in the digest: Claude's REKOMENDASI_CLAUDE as the owner reads it.
+ADVICE = {"OK": "OK", "TOLAK": "TOLAK", "TANYA_ADMIN": "tanya admin", "KEPUTUSAN_OWNER": "keputusan Bapak"}
+REASON_MAX = 90
+
+
+def _short(text, limit=REASON_MAX):
+    """One line, its first sentence, at most about limit characters, no closing period."""
+    t = " ".join(str(text or "").split())
+    t = re.split(r"(?<=[.!?])\s+", t)[0].rstrip(" .;,")
+    if len(t) > limit:
+        t = t[:limit].rsplit(" ", 1)[0].rstrip(" .;,") + " ..."
+    return t
+
+
+def _hours(h):
+    """17.9 -> "17", 4.5 -> "4,5": whole hours from 10 up, one decimal below, rounded down (never more notice than given)."""
+    if h >= 10:
+        return str(int(h))
+    v = int(h * 10) / 10
+    return (f"{v:.1f}".replace(".", ",")).removesuffix(",0")
+
+
+def notice_hours(req):
+    """Hours between the request and the class start, or None."""
+    start, created = ts(_g(req, "booking", "startAt")), ts(req.get("createdAt"))
+    return (start - created) / HOUR if start and created else None
+
+
+def lorium_advice(case):
+    """(advice, reason) from Lorium's own audit."""
+    req = case.get("request") or {}
+    result = case.get("audit") or {}
+    owner, issues = result.get("owner") or [], result.get("issues") or []
+    joined = " ".join(owner)
+    h = notice_hours(req)
+    if "perintah atau tautan" in joined:
+        return "TOLAK", "pesan admin berisi perintah atau tautan untuk Lorium"
+    if "setelah kelas mulai" in joined:
+        return "TOLAK", "diajukan setelah kelas mulai"
+    if "lewat batas" in joined:
+        return "TOLAK", f"diajukan {_hours(max(h, 0))} jam sebelum kelas (batas 12 jam)" if h is not None else "lewat batas 12 jam"
+    if owner:
+        return "keputusan Bapak", "; ".join(owner)
+    if issues and not case.get("explained"):
+        note = issues[0]["note"]
+        if case.get("decisionWhy") == "admin tidak menjawab dalam 2 jam":
+            note += ", admin tidak menjawab dalam 2 jam"
+        return "tanya admin", note
+    if case.get("explained"):
+        return "OK", f"anomali dijelaskan admin: {case['explained']}"
+    if h is not None and not membership(req):
+        return "OK", f"diajukan {_hours(h)} jam sebelum kelas"
+    return "OK", "data cocok dengan sistem"
+
+
+def claude_advice(case):
+    """(advice, reason) from Claude's review of the current file, or None. The reason is what follows the
+    advice in RINGKASAN ("A15 devi batal: OK, diajukan 17 jam sebelumnya"), else TEMUAN's first sentence."""
     c = claude_review(case)
-    if c and c.get("summary"):
-        parts = [c["summary"].rstrip(".")]
+    if not c or c.get("rec") not in ADVICE:
+        return None
+    summary = str(c.get("summary") or "")
+    m = re.search(r"(?i)\b(OK|TOLAK|TANYA[_ ]ADMIN|KEPUTUSAN[_ ]OWNER)\b\s*[,:;.-]\s*(\S.*)", summary)
+    for text in (m.group(2) if m else "", c.get("findings"), summary):
+        reason = _short(text)
+        if reason:
+            return ADVICE[c["rec"]], reason
+    return ADVICE[c["rec"]], ""
+
+
+def request_phrase(req):
+    """What is asked, short: "batal Private Group Sen 10:00", "batal 3 peserta ...", "reschedule ... ke Sel 11:00"."""
+    if membership(req):
+        return f"{type_label(req).lower()} {_g(req, 'package', 'name') or ''}".strip()
+    start = ts(_g(req, "booking", "startAt"))
+    cls = _g(req, "booking", "className") or _g(req, "booking", "classType") or "kelas"
+    when = f"{cls} {DAYS[wib(start).weekday()]} {wib(start):%H:%M}" if start else cls
+    n = cost(req)
+    if kind(req) == "cancel":
+        return f"batal {f'{n} peserta ' if n > 1 else ''}{when}"
+    if kind(req) == "reschedule":
+        t_start = ts(_g(req, "target", "startAt"))
+        to = f"{DAYS[wib(t_start).weekday()]} {wib(t_start):%H:%M}" if t_start else "?"
+        return f"reschedule {when} ke {to}"
+    return f"{jenis(req) or 'permintaan'} {when}"
+
+
+def digest_line(case):
+    """"A15 Devi Monika, batal Private Group Sen 10:00: OK, diajukan 17 jam sebelum kelas."
+    Lorium's and Claude's advice side by side when they differ; Lorium's alone when Claude has not reviewed."""
+    req = case["request"]
+    name = str(_g(req, "member", "name") or case.get("member") or "-").strip()
+    if name == name.lower():
+        name = name.title()
+    mine, theirs = lorium_advice(case), claude_advice(case)
+    if theirs is None:
+        advice = f"{mine[0]}, {mine[1]}, belum ditinjau Claude"
+    elif theirs[0] != mine[0]:
+        advice = f"Lorium {mine[0]} ({mine[1]}); Claude {theirs[0]} ({theirs[1] or mine[1]})"
     else:
-        parts = [request_text(req)]
-        result = case.get("audit") or {}
-        if placement(case) == "ok":
-            parts.append(f"anomali dijelaskan admin: {case['explained']}" if case.get("explained") else "normal")
-        else:
-            points = [*(result.get("owner") or []), *(i["note"] for i in result.get("issues") or [])]
-            if case.get("decisionWhy") == "admin tidak menjawab dalam 2 jam":
-                points.append("admin tidak menjawab dalam 2 jam")
-            parts += ["; ".join(points) or "tidak ada temuan", f"saran: {recommendation(case).rstrip('.')}"]
+        advice = f"{theirs[0]}, {theirs[1] or mine[1]}"
+    line = f"{case['code']} {name}, {request_phrase(req)}: {advice}"
     if case.get("decisionWhy") == "jawaban admin untuk owner":
         last = next((q for q in reversed(case.get("qa") or []) if q.get("from") == "owner" and q.get("a")), None)
         if last:
-            parts.append(f"jawaban admin atas pertanyaan Bapak: {last['a']}")
-    if not c:
-        parts.append("belum dicek Claude")
-    elif c.get("agree") == "TIDAK":
-        parts.append("Claude beda pendapat")
-    who = short_name(_g(req, "member", "name") or case.get("member"))
-    return scrub(f"{n}. {case['code']} {who}: {', '.join(parts)}")[:500]
+            line += f"; jawaban admin atas pertanyaan Bapak: {_short(last['a'], 160)}"
+    line = line.rstrip()
+    return scrub(line if line.endswith(".") else line + ".")[:500]
 
 
 def digest_text(branch, ok, decide, asking):
-    """One message for one branch: numbered Siap OK then Perlu keputusan Anda, then the codes still with the admin."""
+    """One message for one branch: Siap OK then Perlu keputusan Anda, then the codes still with the admin."""
     lines = [f"Approval {short_branch(branch)}, {len(ok) + len(decide)} permintaan"]
-    n = 0
     for title, cases in (("Siap OK:", ok), ("Perlu keputusan Anda:", decide)):
         if cases:
             lines.append(title)
-            for case in cases:
-                n += 1
-                lines.append(digest_line(n, case))
+            lines += [digest_line(case) for case in cases]
     if asking:
         lines.append("Sedang ditanyakan ke admin: " + ", ".join(c["code"] for c in asking))
     first = (ok or decide)[0]["code"]
@@ -1046,7 +1142,7 @@ def drive_text(case):
            f"Diajukan oleh: {by.get('name') or '-'} ({by.get('role') or '-'}), {req.get('createdAt') or '-'}",
            f"Peserta: {people}",
            f"Paket: {pkg.get('name') or '-'} ({pkg.get('classType') or '-'}, {_name(pkg.get('branch')) or '-'}), "
-           f"sisa sesi {pkg.get('sessionsLeft')} jadi {pkg.get('sessionsLeftAfter')} dari {pkg.get('sessionsTotal')}",
+           f"{session_text(req, detail=True).replace('sisa ', 'sisa sesi ', 1) or 'sisa sesi -'}",
            f"Alasan: {req.get('reason') or '-'}", f"Versi sistem: {case.get('version')}"]
     out += [f"Pesan admin: {t}" for t in case.get("adminTexts") or []]
     if membership(req):
