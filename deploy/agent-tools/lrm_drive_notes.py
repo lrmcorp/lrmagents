@@ -32,7 +32,9 @@ GATEWAY = os.environ.get("LRMAGENT_GATEWAY_URL", "http://whatsapp-gateway:8080")
 MODEL = os.environ.get("LRMAGENT_DRIVE_MODEL", "deepseek-flash")  # DeepSeek V4 Flash
 # Tried in turn when a model fails or answers empty (its thinking can use up a small token budget).
 FALLBACKS = [m.strip() for m in os.environ.get("LRMAGENT_DRIVE_FALLBACK", "deepseek-v4-pro").split(",") if m.strip()]
-MAX_TOKENS = int(os.environ.get("LRMAGENT_DRIVE_MAX_TOKENS", "4000") or 4000)
+MAX_TOKENS = int(os.environ.get("LRMAGENT_DRIVE_MAX_TOKENS", "8000") or 8000)
+# One retry on the same model when thinking used up the budget before any answer.
+RETRY_TOKENS = int(os.environ.get("LRMAGENT_DRIVE_RETRY_TOKENS", "24000") or 24000)
 FIRST_WRITE_AFTER = 20 * 60   # the file exists by report + 30 min (checked every 5)
 FOLLOW_FOR = 6 * 3600         # replies counted for this long after a report (or until the next one)
 EVERY = 300
@@ -138,8 +140,14 @@ def ask(prompt, post=None, parse=None, tag="DriveNotes"):
     """The model's answer (passed through parse when given), trying the fallbacks in turn; raises ModelError."""
     from config import conf
     why = "model tidak bisa dihubungi"
+    attempts = []
     for model in [MODEL] + [m for m in FALLBACKS if m != MODEL]:
-        body = {"model": model, "max_tokens": MAX_TOKENS, "temperature": 0.2, "messages": [{"role": "user", "content": prompt}]}
+        attempts += [(model, MAX_TOKENS), (model, RETRY_TOKENS)] if RETRY_TOKENS > MAX_TOKENS else [(model, MAX_TOKENS)]
+    skip = set()
+    for model, budget in attempts:
+        if model in skip:
+            continue
+        body = {"model": model, "max_tokens": budget, "temperature": 0.2, "messages": [{"role": "user", "content": prompt}]}
         try:
             if post is None:
                 key = conf().get("deepseek_api_key")
@@ -148,7 +156,7 @@ def ask(prompt, post=None, parse=None, tag="DriveNotes"):
                 base = (conf().get("deepseek_api_base") or "https://api.deepseek.com/v1").rstrip("/")
                 req = urllib.request.Request(base + "/chat/completions", data=json.dumps(body).encode(), method="POST",
                                              headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"})
-                with urllib.request.urlopen(req, timeout=120) as r:
+                with urllib.request.urlopen(req, timeout=300) as r:
                     reply = json.loads(r.read())
             else:
                 reply = post(body)
@@ -156,7 +164,10 @@ def ask(prompt, post=None, parse=None, tag="DriveNotes"):
             text = str(choice["message"].get("content") or "").strip()
             text = re.sub(r"```[a-z]*\n?|```", "", text).replace("**", "").strip()
             if not text or (parse is None and text.startswith("{")):
-                raise RuntimeError("jawaban model kosong" + (" (batas token habis untuk berpikir)" if choice.get("finish_reason") == "length" else ""))
+                ran_out = choice.get("finish_reason") == "length"
+                if not ran_out or budget >= RETRY_TOKENS:
+                    skip.add(model)
+                raise RuntimeError("jawaban model kosong" + (" (batas token habis untuk berpikir)" if ran_out else ""))
             if parse is None:
                 return text
             try:
@@ -164,11 +175,14 @@ def ask(prompt, post=None, parse=None, tag="DriveNotes"):
             except Exception:
                 raise RuntimeError("jawaban model bukan JSON yang benar")
         except urllib.error.HTTPError as e:
+            skip.add(model)
             why = "saldo model habis" if e.code == 402 else f"model menolak (HTTP {e.code})"
         except Exception as e:  # noqa: BLE001 - written as one plain line, never the raw error
             why = "model tidak menjawab tepat waktu" if "timed out" in str(e).lower() else (
                 str(e)[:80] if isinstance(e, RuntimeError) else "model tidak bisa dihubungi")
-        logger.warning(f"[{tag}] {model}: {why}")
+            if "batas token" not in why:
+                skip.add(model)
+        logger.warning(f"[{tag}] {model} ({budget} token): {why}")
     raise ModelError(why)
 
 

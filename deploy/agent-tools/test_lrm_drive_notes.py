@@ -82,19 +82,43 @@ def broken(body):
 
 check("a failed analysis is one plain line", n.compose("G", cs[0][0], cs[0][1], [], post=broken) == "Analisa gagal: model tidak menjawab tepat waktu")
 
-# An empty answer (thinking used the budget) moves to the fallback model; the owner hears of a failure.
+# Thinking used the budget: the same model is asked once more with a bigger budget, then the fallback.
 tried = []
 
 
 def empty_then_ok(body):
-    tried.append(body["model"])
+    tried.append((body["model"], body["max_tokens"]))
     if len(tried) == 1:
         return {"choices": [{"message": {"content": ""}, "finish_reason": "length"}]}
     return {"choices": [{"message": {"content": "Grup: X"}, "finish_reason": "stop"}]}
 
 
-check("empty answer -> fallback model", n.compose("G", cs[0][0], cs[0][1], [], post=empty_then_ok) == "Grup: X"
-      and tried == [n.MODEL, n.FALLBACKS[0]] and n.MAX_TOKENS >= 4000)
+check("empty answer -> same model, bigger budget", n.compose("G", cs[0][0], cs[0][1], [], post=empty_then_ok) == "Grup: X"
+      and tried == [(n.MODEL, n.MAX_TOKENS), (n.MODEL, n.RETRY_TOKENS)] and n.RETRY_TOKENS > n.MAX_TOKENS >= 8000)
+tried.clear()
+
+
+def empty_twice(body):
+    tried.append((body["model"], body["max_tokens"]))
+    if body["model"] == n.MODEL:
+        return {"choices": [{"message": {"content": ""}, "finish_reason": "length"}]}
+    return {"choices": [{"message": {"content": "Grup: Y"}, "finish_reason": "stop"}]}
+
+
+check("still empty -> fallback model", n.compose("G", cs[0][0], cs[0][1], [], post=empty_twice) == "Grup: Y"
+      and [m for m, _ in tried] == [n.MODEL, n.MODEL, n.FALLBACKS[0]])
+tried.clear()
+
+
+def http_fail(body):
+    tried.append(body["model"])
+    if body["model"] == n.MODEL:
+        raise n.urllib.error.HTTPError("u", 500, "x", {}, None)
+    return {"choices": [{"message": {"content": "Grup: Z"}, "finish_reason": "stop"}]}
+
+
+check("a refused model is not retried", n.compose("G", cs[0][0], cs[0][1], [], post=http_fail) == "Grup: Z"
+      and tried == [n.MODEL, n.FALLBACKS[0]])
 told = []
 n._tell_owner = lambda text: told.append(text)
 check("all models empty -> one line and the owner told", n.compose("G", cs[0][0], cs[0][1], [], post=lambda b: {"choices": [{"message": {"content": ""}, "finish_reason": "length"}]})
