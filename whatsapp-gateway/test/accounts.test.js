@@ -7,7 +7,8 @@ import test from 'node:test';
 // Keep any stray write away from /data.
 process.env.DATA_DIR = await fs.mkdtemp(path.join(os.tmpdir(), 'wa-accounts-'));
 process.env.LOG_LEVEL = 'silent';
-const { Accounts, useDesignated } = await import('../src/accounts.js');
+process.env.LRMAGENT_MANAGEMENT_NUMBERS = '6283333333333, 081244445555';
+const { Accounts, journal, useDesignated } = await import('../src/accounts.js');
 
 const GROUP = '120363000000000001@g.us';
 const OTHER = '120363000000000002@g.us';
@@ -151,4 +152,27 @@ test('link: a double click opens one socket', async () => {
   assert.equal(opens, 1);
   await accounts.link('a10');
   assert.equal(opens, 1);
+});
+
+test('groupRole: owner numbers and LRMAGENT_MANAGEMENT_NUMBERS, nobody else', () => {
+  const { account } = setup('a11', fakeSock(), { ownerNumbers: ['6281111111111'] });
+  const key = (participant, participantAlt) => ({ remoteJid: GROUP, participant, participantAlt });
+  assert.equal(account.groupRole(key('6281111111111@s.whatsapp.net')), 'owner');
+  assert.equal(account.groupRole(key('777@lid', '6283333333333@s.whatsapp.net')), 'management');
+  assert.equal(account.groupRole(key('6281244445555@s.whatsapp.net')), 'management');
+  assert.equal(account.groupRole(key('6289999999999@s.whatsapp.net')), '');
+  assert.equal(account.groupRole(key('888@lid')), '');
+});
+
+test('a Lorium group message from the owner is journaled with role owner, no number', async () => {
+  const sock = fakeSock();
+  const { account } = setup('default', sock, { ownerNumbers: ['6281111111111'] });
+  const msg = (id, participant, text) => ({ key: { id, remoteJid: GROUP, participant, fromMe: false }, pushName: 'Reyner', message: { conversation: text } });
+  await account.handle(sock, msg('o1', '6281111111111@s.whatsapp.net', 'Ratih K hangus'));
+  await account.handle(sock, msg('o2', '6289999999999@s.whatsapp.net', 'batal Ratih ya'));
+  await new Promise((r) => setTimeout(r, 30));
+  const row = (await journal.read(Date.now() - 60_000)).find((g) => g.jid === GROUP);
+  const mine = row.entries.filter((e) => ['Ratih K hangus', 'batal Ratih ya'].includes(e.text));
+  assert.deepEqual(mine.map((e) => e.role), ['owner', undefined]);
+  assert.ok(!JSON.stringify(row).includes('6281111111111'));
 });

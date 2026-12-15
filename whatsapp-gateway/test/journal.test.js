@@ -21,3 +21,15 @@ test('journal keeps names and text, never phone numbers, once per message id', a
     ['member', 'Sinta', 'Sudah ditangani, hubungi [nomor]'],
   ]);
 });
+
+test('journal keeps the owner/management role, drops any other value', async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'journal-'));
+  const j = new GroupJournal(dir);
+  const g = '120364@g.us';
+  await j.add(g, { id: 'a', kind: 'member', who: 'Reyner', text: 'Ratih K hangus', role: 'owner' });
+  await j.add(g, { id: 'b', kind: 'member', who: 'Budi', text: 'A12 tolak', role: 'management' });
+  await j.add(g, { id: 'c', kind: 'member', who: 'Sinta', text: 'batal Ratih ya', role: 'admin' });
+  await j.add(g, { id: 'd', kind: 'member', who: 'Sinta', text: 'oke' });
+  const [row] = await j.read(Date.now() - 3600_000);
+  assert.deepEqual(row.entries.map((e) => e.role), ['owner', 'management', undefined, undefined]);
+});

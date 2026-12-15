@@ -335,5 +335,44 @@ check("decided person is not asked again", not any(p["name"] == "Ratih K" and p[
 check("the decision is shown to the reader of the next report", "Ratih K | minta reschedule atau refund | keputusan: hangus"
       in [c[1] for c in m3.calls if c[0] == "extract"][-1])
 
+# An owner/management decision in the group is final: it closes every open point about that person.
+def final_case(role):
+    jid = f"{role}@g.us"
+    g = {"jid": jid, "name": "Daily Dose Untar - ADM", "entries": [
+        {"at": ms(16, 10, 0), "kind": "report", "who": "Lorium", "text": "Laporan 10:00\nRatih K minta reschedule.\nRatih K minta refund.\nMaya belum bayar."},
+        {"at": ms(16, 10, 50), "kind": "member", "who": "Boss", "text": "Ratih K hangus, tidak ada reschedule atau refund", **({"role": role} if role else {})},
+        {"at": ms(16, 10, 52), "kind": "member", "who": "Dewi", "text": "Siap pak"},
+    ]}
+    m, gw_, st = Model(), Gateway(), {}
+    m.points = [[{"name": "Ratih K", "problem": "minta reschedule", "need": "jadwal baru", "same_as": ""},
+                 {"name": "Ratih K", "problem": "minta refund", "need": "status refund", "same_as": ""},
+                 {"name": "Maya", "problem": "belum bayar", "need": "status pembayaran", "same_as": ""}]]
+    m.answers = {"F1": {"id": "F1", "answered": True, "msg": 1, "note": "Ratih K hangus", "decision": "hangus"}}
+    f.run_once([g], gw_, m, sec(16, 10, 55), st)
+    return g, m, gw_, st
+
+
+for role in ("owner", "management"):
+    g, m, gw_, st = final_case(role)
+    pts = st["points"]
+    check(f"{role} decision -> both Ratih K points SELESAI, decidedBy {role}",
+          all(pts[i]["status"] == "SELESAI" and pts[i]["decision"] == "hangus" and pts[i]["decidedBy"] == role for i in ("F1", "F2"))
+          and pts["F3"]["status"] == "OPEN")
+    check(f"{role} message is marked for the model", f"[{role.upper()}] Boss: Ratih K hangus" in [c[1] for c in m.calls if c[0] == "check"][-1])
+    g["entries"] += [{"at": ms(16, 12, 0), "kind": "member", "who": "Dewi", "text": "Ratih K minta reschedule lagi ke Sabtu"},
+                     {"at": ms(31, 15, 0), "kind": "report", "who": "Lorium", "text": "Laporan 15:00\nRatih K minta reschedule ke Sabtu."}]
+    m.points = [[{"name": "Ratih K", "problem": "minta reschedule ke Sabtu", "need": "jadwal baru", "same_as": ""}]]
+    m.answers = {}
+    f.run_once([g], gw_, m, sec(31, 15, 55), st)  # 15 days on: past the 14 days a plain decision is kept
+    check(f"{role} decision is final: later admin talk does not reopen, the person is never asked again",
+          all(p["status"] == "SELESAI" for p in st["points"].values() if p["name"] == "Ratih K")
+          and not any(p["name"] == "Ratih K" and p["status"] == "OPEN" for p in st["points"].values())
+          and "Ratih K | minta reschedule | keputusan: hangus" in [c[1] for c in m.calls if c[0] == "extract"][-1])
+
+g, m, gw_, st = final_case(None)
+pts = st["points"]
+check("admin decision without a role: closes only its own point, not final",
+      pts["F1"]["status"] == "SELESAI" and not pts["F1"].get("decidedBy") and pts["F2"]["status"] == "OPEN")
+
 print("FAILED" if FAILS else "ALL PASSED")
 sys.exit(1 if FAILS else 0)

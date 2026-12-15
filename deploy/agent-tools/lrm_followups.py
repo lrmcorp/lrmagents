@@ -3,7 +3,8 @@
 From each operational report (10:00, 15:00, 20:00 WIB) in the groups the Drive notes cover, the model
 lists the points that need an admin answer; they are kept in lrm_followups.json under the data root.
 Every round the admins' newer messages are checked against the open points (the model judges each one);
-an answered point becomes SELESAI and is never chased again. Each day at 10:00 WIB, points open for 24
+an answered point becomes SELESAI and is never chased again. A decision by the owner or management (journal
+role "owner"/"management") is final: it closes every open point about that person in the group. Each day at 10:00 WIB, points open for 24
 hours or more go to their branch group in one message through Lorium's number, and points open for 48
 hours or more go to the owner's own chat in one list. Errors go to lrm_sysalert, never to a group.
 
@@ -211,6 +212,7 @@ _CHECK = """Poin laporan di grup WhatsApp "{group}" yang menunggu jawaban admin,
 Untuk setiap poin, nilai apakah admin sudah menjawab atau menyelesaikannya: jawaban jelas tentang orang dan masalah itu (sudah dihubungi dan hasilnya, sudah beres, kabar terbaru, atau alasan tidak bisa). Sapaan, "oke", "siap", atau "nanti dicek" tanpa hasil belum dihitung jawaban.
 Jawaban umum untuk semua poin sekaligus ("semua sudah teratasi", "aman semua", "sudah beres semua") tanpa menyebut orang dan hasilnya BUKAN jawaban: answered false, vague true.
 Keputusan yang sudah diambil di grup tentang orang itu (misalnya "Ratih K Untar hangus", "refund tidak diberikan", "reschedule ke Sabtu") adalah jawaban: answered true, decision berisi keputusannya (paling banyak 8 kata).
+Pesan bertanda [OWNER] atau [MANAGEMENT] berasal dari owner atau manajemen. Keputusan mereka tentang orang itu final: answered true, decision berisi keputusannya, walaupun admin kemudian menulis lain.
 Hanya pesan yang waktunya sesudah "sejak" poin itu yang dihitung.
 msg: nomor pesan yang menjawab, 0 kalau belum. note: inti jawaban dengan nama admin, paling banyak 15 kata, "" kalau belum. Tanpa nomor telepon.
 vague: true kalau admin hanya menjawab umum untuk semua poin. decision: keputusan kalau ada, selain itu "".
@@ -262,7 +264,7 @@ def extract(store, group, key, report, start, now, model=None):
     jid, name = group.get("jid"), group.get("name") or group.get("jid")
     opened = _points(store, jid, "OPEN")
     listing = "\n".join(f"{p['id']} | {p['name'] or '-'} | {p['problem']}" for p in opened) or "(tidak ada)"
-    decided = [p for p in _points(store, jid, "SELESAI") if p.get("decision") and now - p["since"] < DECIDED_KEEP]
+    decided = [p for p in _points(store, jid, "SELESAI") if p.get("decision") and (p.get("decidedBy") or now - p["since"] < DECIDED_KEEP)]
     shown = "\n".join(f"{p['name'] or '-'} | {p['problem']} | keputusan: {p['decision']}" for p in decided) or "(tidak ada)"
     items = notes.ask(_EXTRACT.format(group=name, open=listing, decided=shown, when=start.strftime("%H:%M"), report=report["text"][:6000]),
                       model, parse=_json("points"), tag="Followups")
@@ -296,17 +298,26 @@ def check(store, group, now, model=None):
         return False
     since = min(p["since"] for p in due)
     msgs = [e for e in said if e["at"] / 1000 > since][-80:]
-    shown = "\n".join(f"[{i}] [{when(e['at'] / 1000)}] {e['who']}: {e['text']}" for i, e in enumerate(msgs, 1))
+    shown = "\n".join(f"[{i}] [{when(e['at'] / 1000)}] {_role_tag(e)}{e['who']}: {e['text']}" for i, e in enumerate(msgs, 1))
     listing = "\n".join(f"{p['id']} | sejak {when(p['since'])} | {p['name'] or '-'} - {p['problem']} | Perlu: {p['need']}" for p in due)
     answers = notes.ask(_CHECK.format(group=name, points=listing, messages=shown[-8000:]), model, parse=_json("answers"), tag="Followups")
     verdict = {str(a.get("id")): a for a in answers}
     upto = msgs[-1]["at"] / 1000
     vague = []
-    for p in due:
+
+    def read(p):
         a = verdict.get(p["id"]) or {}
         n = a.get("msg") if isinstance(a.get("msg"), int) else 0
-        hit = msgs[n - 1] if 1 <= n <= len(msgs) else None
-        decision = _clean(a.get("decision"), 10)
+        return a, (msgs[n - 1] if 1 <= n <= len(msgs) else None), _clean(a.get("decision"), 10)
+
+    for p in due:  # final decisions first, so they also close the same person's other points
+        a, hit, decision = read(p)
+        if p["status"] == "OPEN" and hit is not None and hit.get("role") in ROLES and decision and hit["at"] / 1000 > p["since"]:
+            close_person(store, p, hit, decision, _clean(a.get("note"), 20))
+    for p in due:
+        if p["status"] != "OPEN":
+            continue
+        a, hit, decision = read(p)
         # A blanket "semua sudah teratasi" that names nobody is not an answer, whatever the model said.
         blanket = hit is not None and _BLANKET.search(hit["text"] or "") and not decision \
             and not (p["name"] and _same_person(p["name"], hit["text"]))
@@ -326,6 +337,23 @@ def check(store, group, now, model=None):
     if vague:
         store.setdefault("vague", {})[jid] = [p["id"] for p in vague]
     return True
+
+
+ROLES = ("owner", "management")
+
+
+def _role_tag(e):
+    return f"[{e['role'].upper()}] " if e.get("role") in ROLES else ""
+
+
+def close_person(store, point, hit, decision, note):
+    """A final decision by the owner or management: this point and every open point about the same person
+    in that group become SELESAI."""
+    at = hit["at"] / 1000
+    for p in _points(store, point["jid"], "OPEN"):
+        if p is point or (point["name"] and _same_person(p["name"], point["name"])):
+            p.update(status="SELESAI", answeredAt=at, note=note, decision=decision, decidedBy=hit["role"])
+        p["checkedUpTo"] = max(p.get("checkedUpTo") or 0, at)
 
 
 def chase_text(points):

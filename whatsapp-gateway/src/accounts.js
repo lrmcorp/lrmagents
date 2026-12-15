@@ -97,6 +97,8 @@ let directory = null;
 let relayHook = null;
 export function useDesignated(d) { directory = d; }
 export const LORIUM = process.env.LORIUM_AGENT || 'default';
+const managementNumbers = () => String(process.env.LRMAGENT_MANAGEMENT_NUMBERS || '').split(',')
+  .map((n) => digits(n).replace(/^0/, '62')).filter(Boolean);
 let queueCall = approvalQueue;
 export function useApprovalQueue(fn) { queueCall = fn; }
 let hrCall = hrRegister;
@@ -361,6 +363,15 @@ class Account {
     return Boolean(phone) && this.settings.ownerNumbers.includes(phone);
   }
 
+  // A group sender's standing for the journal: 'owner' (one of the owner's numbers), 'management'
+  // (LRMAGENT_MANAGEMENT_NUMBERS) or ''. Their decisions in a branch group are final.
+  groupRole(key, sock = this.sock) {
+    const phone = senderPhone(key) || this.lidPhone.get(key?.participant) || '';
+    if (!phone) return '';
+    if (this.isOwner(`${phone}@s.whatsapp.net`, sock)) return 'owner';
+    return managementNumbers().includes(phone) ? 'management' : '';
+  }
+
   // Only Lorium's number, only the owner's own private chat, never a group or another number.
   approvalQueueText(sock, msg, fromOwner) {
     if (this.agentId !== LORIUM || !fromOwner || !msg.message || msg.batched || msg.approvalChecked) return false;
@@ -475,7 +486,8 @@ class Account {
       const kind = mediaKind(msg.message);
       const said = messageText(msg.message) || (kind ? `[${kind === 'image' ? 'foto' : kind === 'audio' ? 'voice note' : 'file'}]` : '');
       if (!journal.names.has(chat)) sock.groupMetadata(chat).then((m) => journal.name(chat, m?.subject)).catch(() => {});
-      journal.add(chat, { id: msg.key.id, kind: 'member', who: msg.pushName || 'Anggota', text: said }).catch(() => {});
+      const role = this.groupRole(msg.key, sock);
+      journal.add(chat, { id: msg.key.id, kind: 'member', who: msg.pushName || 'Anggota', text: said, ...(role && { role }) }).catch(() => {});
     }
     const verdict = decide({ key: msg.key, message: msg.message, settings, myJids, selfChat, groupTrusted });
 

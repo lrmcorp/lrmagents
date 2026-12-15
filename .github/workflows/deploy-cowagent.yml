@@ -163,7 +163,7 @@ jobs:
           LRMAGENT_LF_API_TOKEN: ${{ secrets.LRMAGENT_LF_API_TOKEN }}
           LRMAGENT_DD_API_TOKEN: ${{ secrets.LRMAGENT_DD_API_TOKEN }}
           # Branches in the queue, comma-separated ("all" for every branch).
-          LRMAGENT_APPROVAL_BRANCHES: ${{ vars.LRMAGENT_APPROVAL_BRANCHES || 'Daily Dose SBY,Daily Dose GG,Limitless' }}
+          LRMAGENT_APPROVAL_BRANCHES: ${{ vars.LRMAGENT_APPROVAL_BRANCHES || 'all' }}
           # The owner's Apps Script calls /api/lorium/approval-message with it; empty or under 24 characters keeps it off.
           LRMAGENT_APPROVAL_WEBHOOK_TOKEN: ${{ secrets.LRMAGENT_APPROVAL_WEBHOOK_TOKEN }}
           # Claude's group messages go to the owner while test mode is on (owner switched it off on 12 Dec).
@@ -174,6 +174,8 @@ jobs:
           LRMAGENT_HRD_API_TOKEN: ${{ secrets.LRMAGENT_HRD_API_TOKEN }}
           # Approvers besides the owner, comma-separated 62... numbers (optionally 62...:Name).
           LRMAGENT_HR_NUMBERS: ${{ vars.LRMAGENT_HR_NUMBERS || '' }}
+          # Management numbers (comma-separated 62...): the gateway marks their group messages, whose decisions are final.
+          LRMAGENT_MANAGEMENT_NUMBERS: ${{ vars.LRMAGENT_MANAGEMENT_NUMBERS || '' }}
         run: |
           host="${AGENT_DOMAIN%%,*}"; export WEB_PUBLIC_URL="https://${host// /}"
           if [[ ${#WEB_PASSWORD} -lt 12 ]]; then
@@ -244,6 +246,7 @@ jobs:
             && printf "COWAGENT_API_TOKEN=%s\n" "$token" > .env.whatsapp \
             && cp .env.whatsapp .env.teammates \
             && { test -s .env.sandbox || printf "SANDBOX_TOKEN=%s\n" "$(openssl rand -hex 32)" > .env.sandbox; }'
+          printf 'LRMAGENT_MANAGEMENT_NUMBERS=%s\n' "$LRMAGENT_MANAGEMENT_NUMBERS" | $SSH "$VPS" 'umask 077 && cat >> ~/cowagent/.env.whatsapp'
           # The voice service's own file, so the Google key is not shared with the gateway or teammates.
           { printf 'GOOGLE_TTS_API_KEY=%s\n' "$GOOGLE_TTS_API_KEY"; [[ -n "$GROQ_API_KEY" ]] && printf 'GROQ_API_KEY=%s\n' "$GROQ_API_KEY"; [[ -n "$GOOGLE_TTS_VOICE" ]] && printf 'GOOGLE_TTS_VOICE=%s\n' "$GOOGLE_TTS_VOICE"; true; } \
             | $SSH "$VPS" 'umask 077 && cat > ~/cowagent/.env.voice'

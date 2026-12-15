@@ -22,7 +22,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 os.environ["LRMAGENT_DD_API_BASE"] = "http://dd.test"
 os.environ["LRMAGENT_DD_API_TOKEN"] = "tok"
-os.environ.pop("LRMAGENT_APPROVAL_BRANCHES", None)
+os.environ["LRMAGENT_APPROVAL_BRANCHES"] = "Daily Dose SBY,Daily Dose GG,Limitless"  # the pilot list; "all" is tested on its own
 import lrm_approvals as q  # noqa: E402
 import lrm_sysalert as alert  # noqa: E402
 
@@ -172,6 +172,7 @@ class Fake:
         self.claude, self.reads, self.mentions = {}, [], []
         self.setup = []
         self.conflict = False
+        self.journal, self.model, self.prompts = [], None, []
 
     def install(self):
         q.api_pending = lambda: [copy.deepcopy(r) for r in self.reqs.values() if r["status"] == "pending"]
@@ -184,6 +185,14 @@ class Fake:
         q.claude_files = lambda: [{k: v for k, v in f.items() if k != "text"} for f in self.claude.values()]
         q.claude_read = self.read
         q.gateway_setup = lambda: self.setup
+        q.gateway_journal = lambda hours: copy.deepcopy(self.journal)
+        q.ask_model = self.ask
+
+    def ask(self, prompt):
+        self.prompts.append(prompt)
+        if isinstance(self.model, Exception):
+            raise self.model
+        return copy.deepcopy(self.model or {"requests": [], "decisions": []})
 
     def send_group(self, jid, text, mentions=None):
         self.group.append((jid, text))

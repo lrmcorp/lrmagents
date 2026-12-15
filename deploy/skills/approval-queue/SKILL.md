@@ -1,12 +1,14 @@
 ---
 name: approval-queue
-description: Daily Dose Approval Queue (Lorium only, pilot groups "Daily Dose SBY - ADM" and "Daily Dose GG - ADM"). Use when a branch admin tags Lorium there with a member's cancellation, reschedule or other request, or answers Lorium's question about a code like A12. Lorium records it with the approval_queue tool and posts the tool's reply; the owner approves in his own chat. Replaces owner-verification for Daily Dose cancellations and reschedules in these groups.
+description: Approval Queue for Daily Dose and Limitless (Lorium only, every branch ADM group, e.g. "Daily Dose SBY - ADM"). Use when a branch admin tags Lorium there with a member's cancellation, reschedule or other request, or answers Lorium's question about a code like A12. Lorium records it with the approval_queue tool and posts the tool's reply; the owner approves in his own chat. Replaces owner-verification for cancellations and reschedules in these groups.
 ---
 
-# Approval Queue (Daily Dose, pilot branches)
+# Approval Queue (Daily Dose and Limitless, all branches)
 
 The checking, the codes (A1, A2, ... each month), the owner's summaries and the approval itself are done by
 code. Your part is small: read the admin's message into the tool's fields and post the reply it gives.
+Requests admins post in the group without tagging you, and decisions the owner or management write there, are
+picked up by the queue itself every 2 minutes; you do not need to act on them.
 
 ## When an admin tags you with a request
 1. Call `approval_queue` with `action: "open"`, `message` (the admin's text, verbatim), `admin_name`, and what
@@ -37,4 +39,4 @@ an answer to them is recorded the same way, with `action: "answer"`. A note (no 
 - No tool output, error text, JSON or system detail in the group. If the tool fails, the reply it gives is
   the only thing you post.
 - Short, no greeting, no closing line (the owner's SOP for every case message).
-- Other branches and other request kinds (payments, expiry extensions) follow the `owner-verification` skill.
+- Other groups and other request kinds (payments) follow the `owner-verification` skill.

@@ -1,12 +1,13 @@
 // What happens in Lorium's groups, for the Drive notes LRMagent writes (lrm_drive_notes.py):
 // Lorium's scheduled posts (reports), members' messages and Lorium's answers. Display names only,
-// never phone numbers. One JSON line per entry under DATA_DIR/journal/<group>/<day>.jsonl; days
+// never phone numbers; a message from the owner or management carries role 'owner' / 'management'. One JSON line per entry under DATA_DIR/journal/<group>/<day>.jsonl; days
 // older than KEEP_DAYS are removed.
 import fs from 'node:fs/promises';
 import path from 'node:path';
 
 const KEEP_DAYS = 7;
 const PHONE = /\+?\d[\d\s().-]{8,}\d/g;
+const ROLES = new Set(['owner', 'management']);
 
 const day = (at) => new Date(at + 7 * 3600_000).toISOString().slice(0, 10); // Jakarta date
 
@@ -28,6 +29,7 @@ export class GroupJournal {
     const row = { at, kind: entry.kind, who: String(entry.who || '').replace(PHONE, '').trim().slice(0, 60),
       text: String(entry.text || '').replace(PHONE, '[nomor]').slice(0, 4000) };
     if (entry.quoted) row.quoted = true;
+    if (ROLES.has(entry.role)) row.role = entry.role;
     if (!row.text.trim()) return;
     const folder = path.join(this.dir, group.replace(/[^\w.@-]/g, '_'));
     await fs.mkdir(folder, { recursive: true });

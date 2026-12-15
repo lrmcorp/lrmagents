@@ -1,8 +1,13 @@
 """Approval Queue: Lorium audits Daily Dose member requests (cancel, reschedule, ...) and sends the owner
 only the ones ready for OK; after the owner's own OK it approves them in the Daily Dose system.
 
-- Triggers: a new pending request in the Daily Dose API (polled every 10 minutes), or a branch admin
-  tagging Lorium in the branch group (the approval_queue tool, which calls open_from_admin()).
+- Triggers: a new pending request in the Daily Dose / Limitless API (polled every 2 minutes), a branch admin
+  tagging Lorium in the branch group (the approval_queue tool, which calls open_from_admin()), or a request an
+  admin posts only in a branch ADM group (group_round(), every 2 minutes from the gateway journal; the model
+  classifies, a keyword guard must agree). A group case without a system request is never executed in a
+  system: after the owner's OK/TOLAK Lorium asks the group to process it.
+- A decision by the owner or management in the branch group (journal role) decides an open case there: it
+  leaves the queue without any system call and shows once in the next digest under "Diputuskan di grup".
 - Each request gets a code A1, A2, ... that restarts every month (Jakarta time).
 - audit() is rule code, no model: NORMAL -> "ready", ANOMALY -> one question to the branch admin group,
   ALWAYS-OWNER (refund, late cancel, membership changes, ...) -> "decision".
@@ -58,7 +63,7 @@ def _tag(key, req):
     if brand.split()[0].lower() not in str(branch.get("name") or "").lower():
         out["branch"] = {**branch, "name": f"{brand} {branch.get('name') or ''}".strip()}
     return out
-BRANCHES = [b.strip() for b in os.environ.get("LRMAGENT_APPROVAL_BRANCHES", "Daily Dose SBY,Daily Dose GG,Limitless").split(",") if b.strip()]
+BRANCHES = [b.strip() for b in os.environ.get("LRMAGENT_APPROVAL_BRANCHES", "all").split(",") if b.strip()]
 WAVES = sorted(int(h) for h in os.environ.get("LRMAGENT_APPROVAL_WAVES", "9,11,13,15,17,19,21").split(",") if h.strip().isdigit())
 AGENT = os.environ.get("LRMAGENT_APPROVAL_AGENT", os.environ.get("LORIUM_AGENT", "default")).strip() or "default"
 OWNER_NAME = os.environ.get("LRMAGENT_OWNER_NAME", "Reyner").strip() or "Reyner"
@@ -68,7 +73,11 @@ GATEWAY = os.environ.get("WHATSAPP_GATEWAY_URL", "http://whatsapp-gateway:8080")
 CLAUDE_FOLDER = os.environ.get("LRMAGENT_CLAUDE_FOLDER", "1XsqQNUgLuAwgEeaHqQ266cE4Ockbg336").strip()
 
 HOUR = 3600
-POLL_EVERY = 600
+POLL_EVERY = 120
+GROUP_EVERY = 120             # the branch groups' new messages are read this often
+GROUP_LOOKBACK = 6 * HOUR     # the first read of a group goes back this far
+GROUP_BATCH = 60              # most messages in one classification call
+MERGE_WINDOW = 3 * 86400      # an API request this close to a group case of the same member and kind joins it
 TICK = 60
 CANCEL_LIMIT = 12 * HOUR      # a member may cancel up to 12 hours before class
 URGENT = 12 * HOUR            # a class closer than this goes to the owner at once, not at the next wave
@@ -87,6 +96,10 @@ DAYS = ["Sen", "Sel", "Rab", "Kam", "Jum", "Sab", "Min"]
 MONTHS = ["Jan", "Feb", "Mar", "Apr", "Mei", "Jun", "Jul", "Agu", "Sep", "Okt", "Nov", "Des"]
 
 OPEN = ("asking_admin", "ready", "sent", "decision", "owner_asked")
+# Decided by the owner or management in the branch group: out of every question, digest and reminder, but
+# the owner's own OK/TOLAK still executes it.
+GROUP_DECIDED = "group_decided"
+NOT_IN_SYSTEM = "Tidak ada di sistem"
 AWAITING_OWNER = ("sent", "decision", "owner_asked")
 FINAL = ("approved", "rejected", "closed")
 
@@ -253,10 +266,17 @@ def type_label(req):
     return (str(req.get("type") or "Permintaan").replace("_", " ").strip() or "Permintaan").capitalize()
 
 
+def from_group(req):
+    """A request that exists only as an admin's message in a branch group (no system request)."""
+    return isinstance(req, dict) and req.get("source") == "group"
+
+
 def describe(req, full_name=False):
     """"Batal 3 peserta Claudia J, Private Group Sab 12 Des 08:00" (no code, no branch)."""
     member = _g(req, "member", "name") or "-"
     who = member if full_name else short_name(member)
+    if from_group(req):
+        return f"{jenis(req).capitalize()} {who}" + (f", {req['reason']}" if req.get("reason") else "")
     if membership(req):
         return f"{type_label(req)} {who}, {_g(req, 'package', 'name') or 'paket -'}"
     start = ts(_g(req, "booking", "startAt"))
@@ -357,6 +377,11 @@ def context_lines(case):
     member = str(_g(req, "member", "name") or case.get("member") or "").strip()
     lines = [" - ".join(p for p in (case.get("code") or "", member, jenis(req) if req else "") if p)]
     booking = req.get("booking") if isinstance(req.get("booking"), dict) else None
+    if from_group(req):
+        at = ts(req.get("createdAt"))
+        by = _g(req, "requestedBy", "name") or "admin"
+        lines += [_short(req.get("reason"), 160), f"Dari grup, {by}{f', {day_label(at)}' if at else ''}, {NOT_IN_SYSTEM.lower()}"]
+        return [line for line in lines if line]
     if booking:
         branch = branch_name(req)
         cls = _class(booking)
@@ -426,7 +451,8 @@ _OWNER_WORDS = [
 ]
 _OWNER_TYPES = {"refund": "refund", "transfer": "transfer", "discount": "diskon", "price": "harga",
                 "compensation": "kompensasi", "extend": "perpanjang/ubah masa paket", "extension": "perpanjang/ubah masa paket",
-                "package change": "perpanjang/ubah masa paket", "move branch": "pindah cabang",
+                "package change": "perpanjang/ubah masa paket", "package extension": "perpanjang/ubah masa paket",
+                "membership freeze": "freeze membership", "move branch": "pindah cabang",
                 "change class type": "ganti jenis kelas", "session return": "pengembalian sesi di luar aturan"}
 
 # Text that tries to steer Lorium (approve it now, skip the checks, a link to open), not a request.
@@ -660,7 +686,7 @@ def load():
 
 def save(state):
     cutoff = time.time() - 120 * 86400
-    state["cases"] = {k: c for k, c in state["cases"].items() if c.get("status") not in FINAL or c.get("updatedAt", 0) > cutoff}
+    state["cases"] = {k: c for k, c in state["cases"].items() if c.get("status") not in FINAL + (GROUP_DECIDED,) or c.get("updatedAt", 0) > cutoff}
     path = _state_path()
     tmp = path.with_suffix(".tmp")
     tmp.write_text(json.dumps(state, ensure_ascii=False))
@@ -691,11 +717,58 @@ def _log(case, now, line):
     track_version(case, now)
 
 
+def group_only(case):
+    """A case opened from a group message that no system request has joined yet."""
+    return str(case.get("id") or "").startswith("g:")
+
+
+def same_member(a, b):
+    """"Ratih K" ~ "Ratih Kusuma" ~ "ratih": same first name, every other word starts a word of the longer name."""
+    x, y = norm(a).split(), norm(b).split()
+    if not x or not y:
+        return False
+    if len(x) > len(y):
+        x, y = y, x
+    return x[0] == y[0] and all(any(v.startswith(w) for v in y[1:]) for w in x[1:])
+
+
+def matching_case(state, branch, member, k, at=None, group=False):
+    """The open (or group-decided) case of this branch for the same member and kind. at: only one opened within
+    MERGE_WINDOW of it; group: only a case from the group that no system request joined yet."""
+    for case in sorted(state["cases"].values(), key=lambda c: c.get("createdAt", 0)):
+        if case.get("status") not in OPEN + (GROUP_DECIDED,) or (group and not group_only(case)):
+            continue
+        if not same_branch(case.get("branch"), branch) or not same_member(case.get("member"), member):
+            continue
+        if kind(case.get("request") or {}) != k:
+            continue
+        if at is not None and abs(at - (ts((case.get("request") or {}).get("createdAt")) or case.get("createdAt", 0))) > MERGE_WINDOW:
+            continue
+        return case
+    return None
+
+
+def _merge(state, case, req, now):
+    """A system request for a case opened from the group: the case keeps its code and file, and from now on
+    works on the system's data and executes through the API."""
+    state["cases"].pop(case["id"], None)
+    case.update(groupId=case["id"], id=str(req["id"]), branch=branch_name(req) or case["branch"])
+    state["cases"][case["id"]] = case
+    _log(case, now, f"Permintaan yang sama masuk di sistem ({describe(req, True)}): digabung, data sistem dipakai")
+
+
 def ensure_case(state, req, now):
-    """The case for a request, opened (with a code) the first time it is seen."""
+    """The case for a request, opened (with a code) the first time it is seen. A system request that matches
+    an open group case is merged into it ("merged")."""
     case = state["cases"].get(str(req["id"]))
     if case:
         return case, False
+    if not from_group(req):
+        same = matching_case(state, branch_name(req), _g(req, "member", "name"), kind(req),
+                             at=ts(req.get("createdAt")) or now, group=True)
+        if same:
+            _merge(state, same, req, now)
+            return same, "merged"
     case = {"id": str(req["id"]), "code": next_code(state, now), "createdAt": now, "status": "new",
             "branch": branch_name(req), "member": _g(req, "member", "name") or "", "request": req,
             "version": req.get("version"), "claims": {}, "adminTexts": [], "qa": [], "notes": []}
@@ -706,7 +779,7 @@ def ensure_case(state, req, now):
 
 def settle(case, req, now, reason=""):
     """Run the audit and move the case: ready, asking_admin or decision."""
-    result = audit(req, case.get("claims"), case.get("adminTexts", []), now=now)
+    result = audit_case(case, req, now)
     if case.get("status") in OPEN and result == case.get("audit") and str(req.get("version")) == str(case.get("version")):
         case["request"] = req
         return result  # nothing new: the owner is not sent the same case twice
@@ -727,6 +800,16 @@ def settle(case, req, now, reason=""):
     return result
 
 
+def audit_case(case, req, now):
+    """audit() of a case; a request known only from the group has no system data to check, so only the
+    always-owner rules (refund, transfer, extension, ...) and the admin's words count."""
+    result = audit(req, case.get("claims"), case.get("adminTexts", []), now=now)
+    if from_group(req):
+        issues = [i for i in result["issues"] if i["kind"] == "claim"]
+        result = {**result, "issues": issues, "verdict": "owner" if result["owner"] else ("anomaly" if issues else "normal")}
+    return result
+
+
 def _to_decision(case, now, why):
     case.update(status="decision", decisionSentAt=None, decisionWhy=why, readyAt=now)
     owner = (case.get("audit") or {}).get("owner") or []
@@ -737,6 +820,8 @@ def _to_decision(case, now, why):
 
 def request_text(req):
     """What is asked, without the member: "Batal 3 peserta, Private Group Sab 12 Des 08:00"."""
+    if from_group(req):
+        return f"{jenis(req).capitalize()}, {req.get('reason') or '-'}"
     if membership(req):
         return f"{type_label(req)}, {_g(req, 'package', 'name') or 'paket -'}"
     start = ts(_g(req, "booking", "startAt"))
@@ -803,6 +888,8 @@ def lorium_advice(case):
     owner, issues = result.get("owner") or [], result.get("issues") or []
     joined = " ".join(owner)
     h = notice_hours(req)
+    if from_group(req) and not owner and not issues:
+        return "OK", f"diajukan di grup oleh {_g(req, 'requestedBy', 'name') or 'admin'}, {NOT_IN_SYSTEM.lower()}"
     if "perintah atau tautan" in joined:
         return "TOLAK", "pesan admin berisi perintah atau tautan untuk Lorium"
     if "setelah kelas mulai" in joined:
@@ -840,6 +927,8 @@ def claude_advice(case):
 
 def request_phrase(req):
     """What is asked, short: "batal Private Group Sen 10:00", "batal 3 peserta ...", "reschedule ... ke Sel 11:00"."""
+    if from_group(req):
+        return f"{jenis(req)} dari grup" + (f" ({_short(req['reason'], 60)})" if req.get("reason") else "")
     if membership(req):
         return f"{type_label(req).lower()} {_g(req, 'package', 'name') or ''}".strip()
     start = ts(_g(req, "booking", "startAt"))
@@ -878,16 +967,26 @@ def digest_line(case):
     return scrub(line if line.endswith(".") else line + ".")[:500]
 
 
-def digest_text(branch, ok, decide, asking):
-    """One message for one branch: Siap OK then Perlu keputusan Anda, then the codes still with the admin."""
-    lines = [f"Approval {short_branch(branch)}, {len(ok) + len(decide)} permintaan"]
+def decided_line(case):
+    """"Diputuskan di grup: A12 Ratih K (hangus, owner 09:14)"."""
+    d = case.get("groupDecision") or {}
+    name = str(case.get("member") or "-").strip()
+    return scrub(f"Diputuskan di grup: {case['code']} {name} ({d.get('decision') or '-'}, {d.get('by')} {wib(d.get('at') or 0):%H:%M})")
+
+
+def digest_text(branch, ok, decide, asking, decided=()):
+    """One message for one branch: Siap OK then Perlu keputusan Anda, the codes decided in the group, then
+    the codes still with the admin."""
+    n = len(ok) + len(decide)
+    lines = [f"Approval {short_branch(branch)}" + (f", {n} permintaan" if n or not decided else "")]
     for title, cases in (("Siap OK:", ok), ("Perlu keputusan Anda:", decide)):
         if cases:
             lines.append(title)
             lines += [digest_line(case) for case in cases]
+    lines += [decided_line(case) for case in decided]
     if asking:
         lines.append("Sedang ditanyakan ke admin: " + ", ".join(c["code"] for c in asking))
-    first = (ok or decide)[0]["code"]
+    first = (ok or decide or list(decided))[0]["code"]
     lines.append(f"Balas: {'OK semua / ' if ok else ''}OK {first} / TOLAK {first} alasan")
     return "\n".join(lines)
 
@@ -1149,9 +1248,17 @@ def drive_text(case):
            f"Paket: {pkg.get('name') or '-'} ({pkg.get('classType') or '-'}, {_name(pkg.get('branch')) or '-'}), "
            f"{session_text(req, detail=True).replace('sisa ', 'sisa sesi ', 1) or 'sisa sesi -'}",
            f"Alasan: {req.get('reason') or '-'}", f"Versi sistem: {case.get('version')}"]
-    out += [f"Pesan admin: {t}" for t in case.get("adminTexts") or []]
-    if membership(req):
+    posted = {m.get("text") for m in case.get("groupMessages") or []}
+    out += [f"Pesan admin: {t}" for t in case.get("adminTexts") or [] if t not in posted]
+    if from_group(req):
+        fields = ("Di sistem:", "Peserta:", "Paket:", "Versi sistem:")
+        out = [next((f"{k} {NOT_IN_SYSTEM}" for k in fields if line.startswith(k)), line) for line in out]
+        out.insert(out.index(f"Di sistem: {NOT_IN_SYSTEM}"), f"Permintaan: {describe(req, True)}")
+    elif membership(req):
         out += membership_lines(req)
+    if case.get("groupMessages"):
+        out += ["", "PERMINTAAN DI GRUP", f"Sumber: {'grup WhatsApp' if group_only(case) else 'grup WhatsApp, lalu masuk di sistem' if case.get('source') == 'group' else 'sistem, juga ditulis di grup WhatsApp'}"]
+        out += [f"- {wib(m['at']):%Y-%m-%d %H:%M} {m.get('who') or 'admin'}: {m.get('text')}" for m in case["groupMessages"]]
     out += ["", "HASIL AUDIT", f"Hasil: {result.get('verdict', '-')}"]
     out += [f"- Selalu ke owner: {o}" for o in result.get("owner") or []]
     out += [f"- Anomali: {i['note']}" for i in result.get("issues") or []]
@@ -1165,6 +1272,10 @@ def drive_text(case):
     if originals:
         out += ["", "PESAN ASLI CLAUDE (diringkas sebelum dikirim ke grup)"]
         out += [f"- Versi {o.get('forVersion')}: {o.get('text')}" for o in originals]
+    g = case.get("groupDecision")
+    if g:
+        out += ["", "KEPUTUSAN DI GRUP", f"{g.get('decision')} oleh {g.get('by')} {g.get('who') or ''}, {wib(g['at']):%Y-%m-%d %H:%M}: {g.get('text')}",
+                "Tidak dijalankan di sistem; eksekusi tetap menunggu OK/TOLAK owner."]
     out += ["", "KEPUTUSAN OWNER", f"{d.get('action')} oleh {OWNER_NAME}, {d.get('at')}" + (f": {d['reason']}" if d.get("reason") else "") if d else "-"]
     x = case.get("execution") or {}
     out += ["", "HASIL EKSEKUSI", f"{x.get('result')} ({x.get('at')})" if x else "-", "", "RIWAYAT", *case.get("log", [])]
@@ -1197,7 +1308,8 @@ def _api_down(e, now):
 
 
 def poll(state, now):
-    """New and changed pending requests from the Daily Dose API."""
+    """New and changed pending requests from the Daily Dose API. One list call per system; a single request is
+    read only for an open case that left the pending list."""
     items = api_pending()
     seen = set()
     for req in items:
@@ -1205,7 +1317,15 @@ def poll(state, now):
             continue
         seen.add(str(req["id"]))
         case, new = ensure_case(state, req, now)
-        if new:
+        if new == "merged" and case["status"] == GROUP_DECIDED:
+            case.update(request=req, version=req.get("version"), member=_g(req, "member", "name") or case["member"])
+        elif new == "merged":
+            was = case["status"]
+            case["audit"] = None
+            settle(case, req, now, "data sistem")
+            if was in AWAITING_OWNER and case["status"] in ("ready", "decision"):
+                case["resend"] = True
+        elif new:
             settle(case, req, now)
         elif case["status"] in OPEN and str(req.get("version")) != str(case.get("version")):
             was = case["status"]
@@ -1214,7 +1334,7 @@ def poll(state, now):
             if was in AWAITING_OWNER and case["status"] in ("ready", "decision"):
                 case["resend"] = True
     for case in list(state["cases"].values()):
-        if case["status"] in OPEN and case["id"] not in seen:
+        if case["status"] in OPEN + (GROUP_DECIDED,) and case["id"] not in seen and not group_only(case):
             try:
                 req = api_get(case["id"])
             except ApiError as e:
@@ -1263,9 +1383,10 @@ def send_digests(state, now):
     cases = sorted(state["cases"].values(), key=lambda c: int(c["code"][1:]))
     due = [c for c in cases if (c["status"] == "ready" or (c["status"] == "decision" and not c.get("decisionSentAt")))
            and not held_for_claude(c, now)]
+    noted = [c for c in cases if c["status"] == GROUP_DECIDED and not c.get("groupDecisionNoted")]
     wave = due_wave(now, None)
     waves = state.setdefault("lastWaves", {})
-    branches = list(dict.fromkeys(c["branch"] for c in due))
+    branches = list(dict.fromkeys(c["branch"] for c in due + noted))
     sent_ok, sent_any, any_wave = [], False, False
     for branch in branches:
         items = [c for c in due if c["branch"] == branch]
@@ -1274,8 +1395,12 @@ def send_digests(state, now):
             continue
         ok = [c for c in items if placement(c) == "ok"]
         decide = [c for c in items if placement(c) == "decide"]
+        decided = [c for c in noted if c["branch"] == branch]
         asking = [c for c in cases if c["status"] == "asking_admin" and c["branch"] == branch]
-        send_owner(digest_text(branch, ok, decide, asking))
+        send_owner(digest_text(branch, ok, decide, asking, decided))
+        for c in decided:
+            c["groupDecisionNoted"] = now
+            _log(c, now, "Dicatat di daftar approval owner: diputuskan di grup")
         for c in ok:
             c.update(status="sent", sentAt=now, sentVersion=c.get("version"), resend=False)
             _log(c, now, "Dikirim ke owner: Siap OK" + ("" if claude_review(c) else " (belum dicek Claude)"))
@@ -1709,12 +1834,41 @@ def sync_drive(state):
         case.update(driveFileId=file_id, driveName=case.get("driveName") or drive_name(case), driveDirty=False)
 
 
+def _group_done(state, case, action, reason, now, groups=None):
+    """The owner's OK/TOLAK on a request that exists only in the group: nothing runs in any system, the branch
+    group is asked to process it (the requester tagged when the name matches one member)."""
+    code, ok = case["code"], action == "OK"
+    stamp = f"{wib(now):%Y-%m-%d %H:%M}"
+    reason = str(reason or "").strip().rstrip(" .")
+    text = (f"{code} disetujui owner: {describe(case['request'], True).rstrip(' .')}. Mohon diproses di sistem." if ok
+            else f"{code} ditolak owner: {reason}.")
+    case.update(status="approved" if ok else "rejected", decision={"action": action, "at": stamp, **({"reason": reason} if reason else {})})
+    _log(case, now, f"Owner {action}{f': {reason}' if reason else ''} ({NOT_IN_SYSTEM.lower()}, tidak ada yang dijalankan di sistem)")
+    try:
+        jid = group_for(case["branch"], groups) or case.get("groupJid") or ""
+        if not jid:
+            raise ApiError("grup admin cabang tidak ditemukan")
+        tag = admin_mention(case, jid)
+        send_group(jid, text, [tag] if tag else None)
+    except Exception as e:  # noqa: BLE001 - the decision stands; the owner hears the message did not go out
+        case["execution"] = {"result": f"pesan ke grup gagal: {e}", "at": stamp}
+        _log(case, now, f"Pesan ke grup gagal: {e}")
+        return f"{code} {'disetujui' if ok else 'ditolak'}, tapi pesan ke grup admin gagal terkirim."
+    case["execution"] = {"result": f"tidak ada di sistem; pesan ke grup: {text}", "at": stamp}
+    _log(case, now, "Grup admin diminta memproses di sistem" if ok else "Grup admin diberi tahu")
+    if ok:
+        return f"{code} disetujui. Permintaan ini tidak ada di sistem; grup admin sudah diminta memprosesnya."
+    return f"{code} ditolak. Grup admin sudah diberi tahu."
+
+
 def _approve(state, case, now, groups=None):
     code = case["code"]
-    if case["status"] not in AWAITING_OWNER:
+    if case["status"] not in AWAITING_OWNER + (GROUP_DECIDED,):
         why = {"asking_admin": "masih menunggu jawaban admin", "ready": "belum dikirim ke Bapak, masuk daftar approval berikutnya",
                "approved": "sudah di-approve", "rejected": "sudah ditolak", "closed": "sudah tidak pending di sistem"}
         return f"{code} belum di-approve: {why.get(case['status'], case['status'])}."
+    if group_only(case):
+        return _group_done(state, case, "OK", "", now, groups)
     try:
         req = api_get(case["id"])
     except ApiError as e:
@@ -1723,7 +1877,7 @@ def _approve(state, case, now, groups=None):
         case["status"] = "closed"
         _log(case, now, f"Tidak di-approve: status di sistem {req.get('status')}")
         return f"{code} tidak di-approve: di sistem statusnya {req.get('status')}."
-    if str(req.get("version")) != str(case.get("sentVersion")):
+    if str(req.get("version")) != str(case.get("version") if case["status"] == GROUP_DECIDED else case.get("sentVersion")):
         return _changed(state, case, req, now)
     note = f"Approval Queue {code}: OK owner via WhatsApp" + (f". Anomali dijelaskan admin: {case['explained']}" if case.get("explained") else "")
     try:
@@ -1785,6 +1939,8 @@ def _reject(state, case, reason, now, groups=None):
     code = case["code"]
     if case["status"] in FINAL:
         return f"{code} sudah selesai ({case['status']})."
+    if group_only(case):
+        return _group_done(state, case, "TOLAK", reason, now, groups)
     try:
         req = api_get(case["id"])
         api_decide(case["id"], "reject", {"reason": reason, "approvedBy": OWNER_NAME, "code": code, "expectedVersion": req.get("version"),
@@ -1933,6 +2089,10 @@ def open_from_admin(group_branch, args, now=None):
         if was in AWAITING_OWNER and case["status"] == "ready":
             case["resend"] = True
         reply = _reply_for(case, now)
+        try:
+            sync_drive(state)
+        except Exception as e:  # noqa: BLE001 - the loop writes it on its next round
+            logger.warning(f"[Approvals] Drive file not written: {str(e)[:200]}")
         save(state)
         return {"reply": reply, "code": case["code"]}
 
@@ -2015,12 +2175,12 @@ def _answer_one(state, case, answer, args, now):
         case.update(status="decision", decisionSentAt=None, decisionWhy="jawaban admin untuk owner")
         return "forwarded"
     try:
-        req = api_get(case["id"])
+        req = case["request"] if group_only(case) else api_get(case["id"])
     except ApiError as e:
         _api_down(e, now)
         _to_decision(case, now, "sistem tidak bisa dicek ulang")
         return "forwarded"
-    result = audit(req, case["claims"], case["adminTexts"], now=now)
+    result = audit_case(case, req, now)
     case.update(request=req, version=req.get("version"), audit=result)
     blocking = [i for i in result["issues"] if i["kind"] != "pattern"]
     if result["owner"] or blocking or (result["issues"] and not args.get("explained")):
@@ -2039,6 +2199,196 @@ def status_text(group_branch=""):
              "decision": "menunggu keputusan owner", "owner_asked": "menunggu jawaban admin atas pertanyaan owner"}
     rows.sort(key=lambda c: int(c["code"][1:]))
     return "\n".join(f"{c['code']} - {short_branch(c['branch'])} - {describe(c['request'])}: {label[c['status']]}" for c in rows) or "Tidak ada yang terbuka."
+
+
+# Branch groups: requests posted only in WhatsApp, and decisions by the owner or management there.
+
+# The model only classifies; a message must also carry one of these words to count.
+_REQUEST_WORDS = re.compile(r"(?i)\b(batal\w*|pembatalan|cancel\w*|perpanjang\w*|extend\w*|extension|freeze|cuti|refund|"
+                            r"pengembalian\s+dana|transfer|pindah\w*|reschedule\w*|resched|jadwal\s+ulang|ganti\s+jadwal)\b")
+_DECISION_WORDS = re.compile(r"(?i)\b(hangus|tolak|ditolak|setuju|disetujui|approved?|di-?approve|acc|di-?acc|refund|"
+                             r"reschedule|batal|dibatalkan|transfer|perpanjang|diperpanjang|freeze)\b")
+GROUP_KINDS = {"cancel": "cancel", "extension": "package extension", "freeze": "membership freeze", "refund": "refund",
+               "transfer": "transfer", "reschedule": "reschedule"}
+ROLES = ("owner", "management")
+
+_GROUP_PROMPT = """Pesan baru di grup WhatsApp admin cabang "{group}". Tugasmu dua.
+1. requests: pesan admin yang meminta persetujuan untuk seorang member: batal (cancel), perpanjang paket (extension), freeze, refund, transfer sesi atau paket antar member atau cabang (transfer), atau reschedule di luar aturan (reschedule). Pertanyaan biasa, laporan, info jadwal atau obrolan bukan permintaan.
+   kind: cancel, extension, freeze, refund, transfer atau reschedule. memberName: nama member persis seperti di pesan. details: inti permintaan (kelas, tanggal, alasan), paling banyak 15 kata, tanpa nomor telepon.
+2. decisions: pesan bertanda [OWNER] atau [MANAGEMENT] yang memutuskan salah satu KASUS TERBUKA, dengan menyebut kodenya atau nama member dan permintaannya ("Ratih K hangus", "A12 tolak", "batal Ratih disetujui"). code: kode kasusnya, "" kalau tidak disebut. memberName: nama member di pesan. decision: keputusannya, paling banyak 6 kata.
+Hanya yang tertulis di pesan; jangan menebak. Satu pesan boleh berisi beberapa permintaan. msgIndex: nomor pesan.
+Jawab hanya JSON: {{"requests": [{{"msgIndex": 1, "kind": "cancel", "memberName": "", "details": ""}}], "decisions": [{{"msgIndex": 2, "code": "", "memberName": "", "decision": ""}}]}}
+
+KASUS TERBUKA DI CABANG INI:
+{cases}
+
+PESAN:
+{messages}"""
+
+
+def _group_json(text):
+    data = json.loads(text[text.index("{"):text.rindex("}") + 1])
+    out = {}
+    for key in ("requests", "decisions"):
+        items = data.get(key) or [] if isinstance(data, dict) else None
+        if not isinstance(items, list):
+            raise ValueError(key)
+        out[key] = [i for i in items if isinstance(i, dict)]
+    return out
+
+
+def ask_model(prompt):
+    """{"requests": [...], "decisions": [...]} from the model; raises when it fails or answers no JSON."""
+    try:
+        from agent import lrm_drive_notes as notes
+    except ImportError:
+        import lrm_drive_notes as notes
+    return notes.ask(prompt, parse=_group_json, tag="Approvals")
+
+
+def gateway_journal(hours):
+    return (_gateway(f"/whatsapp/internal/journal?hours={int(hours)}", None) or {}).get("groups") or []
+
+
+def _named(name, text):
+    """The member's name is in the message: the model may not bring in anyone else."""
+    words = [w for w in norm(name).split() if len(w) >= 3] or norm(name).split()
+    said = set(norm(text).split())
+    return bool(words) and all(any(s.startswith(w) for s in said) for w in words)
+
+
+def open_group_case(state, branch, jid, entry, k, member, details, now):
+    """A request from a group message: joined to the open case of the same member and kind, else a new code
+    with its Drive file. Returns (case, new)."""
+    at = entry["at"] / 1000
+    who = scrub(entry.get("who") or "admin")[:60]
+    text = scrub(entry.get("text"))[:600]
+    record = {"at": at, "who": who, "text": text}
+    case = matching_case(state, branch, member, k)
+    if case:
+        if record not in case.setdefault("groupMessages", []):
+            case["groupMessages"].append(record)
+            case.setdefault("adminTexts", []).append(text)
+            _log(case, now, f"Pesan grup dari {who} ditambahkan: {_short(text, 120)}")
+            if case["status"] in OPEN:
+                was = case["status"]
+                settle(case, case["request"], now, "pesan grup baru")
+                if was in AWAITING_OWNER and case["status"] in ("ready", "decision"):
+                    case["resend"] = True
+        return case, False
+    key = f"{jid}|{entry['at']}|{norm(member)}|{k}"
+    req = {"id": "g:" + hashlib.sha1(key.encode()).hexdigest()[:12], "source": "group", "type": k, "status": "pending",
+           "createdAt": wib(at).isoformat(), "branch": {"name": branch}, "member": {"name": member}, "reason": details,
+           "requestedBy": {"name": who, "role": "admin, lewat grup WhatsApp"}}
+    case, _ = ensure_case(state, req, now)
+    case.update(source="group", admin=who, groupJid=jid, groupMessages=[record], adminTexts=[text])
+    settle(case, req, now, "dari grup")
+    return case, True
+
+
+def decide_in_group(state, case, entry, decision, now):
+    """The owner or management decided this case in the group: it leaves every question, digest list and
+    reminder. Nothing runs in a system; the owner's own OK/TOLAK still can."""
+    at = entry["at"] / 1000
+    who = scrub(entry.get("who") or "")[:60]
+    case.update(status=GROUP_DECIDED, askedAt=None, resend=False,
+                groupDecision={"by": entry["role"], "who": who, "at": at, "text": scrub(entry.get("text"))[:600], "decision": decision})
+    last = state.get("lastSummary") or {}
+    last["codes"] = [c for c in last.get("codes", []) if c != case["code"]]
+    _log(case, now, f"Diputuskan di grup oleh {entry['role']} {who} {wib(at):%H:%M}: {decision}. Tidak ada yang dijalankan di sistem")
+
+
+def _decided_case(state, branch, entry, item):
+    """The open case an owner/management message decides, or None. The code or the member's name must be in
+    the message itself, and a group request must be older than the decision."""
+    cases = [c for c in state["cases"].values() if c["status"] in OPEN and same_branch(c["branch"], branch)]
+    code = str(item.get("code") or "").strip().upper()
+    hits = [c for c in cases if c["code"] == code] if code else []
+    if not hits and item.get("memberName"):
+        hits = [c for c in cases if same_member(item["memberName"], c.get("member"))]
+    if len(hits) != 1:
+        return None
+    case, text = hits[0], entry.get("text") or ""
+    first = (str(case.get("member") or "").split() or [""])[0]
+    if not (re.search(rf"(?i)\b{case['code']}\b", text) or _named(first, text)):
+        return None
+    if from_group(case.get("request")) and (ts(case["request"].get("createdAt")) or 0) > entry["at"] / 1000:
+        return None
+    return case
+
+
+def _group_messages(state, branch, name, msgs, asks, rules, now):
+    """One model call for one group's new messages; applies what passes the guards. Returns the codes opened."""
+    open_cases = [c for c in sorted(state["cases"].values(), key=lambda c: int(c["code"][1:]))
+                  if c["status"] in OPEN and same_branch(c["branch"], branch)]
+    listing = "\n".join(f"{c['code']} | {c.get('member') or '-'} | {jenis(c.get('request') or {})} | {_short(request_text(c.get('request') or {}), 80)}"
+                        for c in open_cases) or "(tidak ada)"
+    shown = "\n".join(f"[{i}] [{wib(e['at'] / 1000):%H:%M}] {'[' + e['role'].upper() + '] ' if e.get('role') in ROLES else ''}"
+                      f"{e.get('who') or 'Anggota'}: {scrub(e.get('text'))[:800]}" for i, e in enumerate(msgs, 1))
+    answer = ask_model(_GROUP_PROMPT.format(group=name, cases=listing, messages=shown))
+    pick = lambda item, allowed: (msgs[item["msgIndex"] - 1] if isinstance(item.get("msgIndex"), int)  # noqa: E731
+                                  and 1 <= item["msgIndex"] <= len(msgs) and msgs[item["msgIndex"] - 1] in allowed else None)
+    opened = []
+    for item in answer.get("requests") or []:
+        entry = pick(item, asks)
+        k = GROUP_KINDS.get(norm(item.get("kind")))
+        member = " ".join(str(item.get("memberName") or "").split())[:60]
+        if not entry or not k or not _named(member, entry.get("text")):
+            continue
+        details = " ".join(scrub(item.get("details")).split()[:15])
+        case, new = open_group_case(state, branch, entry.get("jid") or "", entry, k, member, details, now)
+        if new:
+            opened.append(case["code"])
+    for item in answer.get("decisions") or []:
+        entry = pick(item, rules)
+        if not entry:
+            continue
+        case = _decided_case(state, branch, entry, item)
+        if case:
+            decision = " ".join(scrub(item.get("decision")).split()[:6]) or _DECISION_WORDS.search(entry["text"]).group(1).lower()
+            decide_in_group(state, case, entry, decision, now)
+    return opened
+
+
+def group_round(state, now, groups=None):
+    """New member messages in the branch ADM groups Lorium is in. A group's read-up-to mark moves only after
+    its messages were classified, so a model failure loses nothing: the next round tries them again."""
+    groups = gateway_groups() if groups is None else groups
+    branches = {g["jid"]: branch_for_group(g["jid"], groups) for g in groups if g.get("jid")}
+    branches = {jid: b for jid, b in branches.items() if b}
+    if not branches:
+        return
+    marks = state.setdefault("groupRead", {})
+    first = int((now - GROUP_LOOKBACK) * 1000)
+    since = min(marks.get(jid) or first for jid in branches)
+    hours = min(72, int((now * 1000 - since) / 3_600_000) + 1)
+    for g in gateway_journal(hours):
+        jid, branch = g.get("jid"), branches.get(g.get("jid"))
+        if not branch:
+            continue
+        mark = marks.get(jid) or first
+        msgs = sorted((e for e in g.get("entries") or [] if e.get("kind") == "member" and isinstance(e.get("at"), (int, float))
+                       and mark < e["at"] <= now * 1000), key=lambda e: e["at"])[:GROUP_BATCH]
+        if not msgs:
+            continue
+        for e in msgs:
+            e["jid"] = jid
+        asks = [e for e in msgs if e.get("role") not in ROLES and _REQUEST_WORDS.search(e.get("text") or "")]
+        rules = [e for e in msgs if e.get("role") in ROLES and _DECISION_WORDS.search(e.get("text") or "")]
+        if asks or rules:
+            name = _group_title(jid, groups)
+            try:
+                opened = _group_messages(state, branch, name, msgs, asks, rules, now)
+            except Exception as e:  # noqa: BLE001 - the mark stays: these messages are read again next round
+                why, action = _sysalert().model_problem(e)
+                logger.warning(f"[Approvals] group {jid} not classified: {type(e).__name__}: {str(e)[:200]}")
+                _sysalert().report(f"approvals:groups:{jid}", f"Permintaan approval di grup {_sysalert().group_name(name)} tidak bisa dibaca: {why}; dicoba lagi",
+                                   action, retrying=True, now=now)
+                continue
+            _sysalert().resolved(f"approvals:groups:{jid}", now)
+            if opened:
+                logger.info(f"[Approvals] from group {jid}: {', '.join(opened)}")
+        marks[jid] = msgs[-1]["at"]
 
 
 # Model hold: when Lorium's model fails, nothing more goes to the groups or the owner's queue until it answers again.
@@ -2073,6 +2423,14 @@ def run_once(now=None):
     now = now or time.time()
     with _lock:
         state = load()
+        if now - state.get("lastGroups", 0) >= GROUP_EVERY - 5:
+            try:
+                group_round(state, now)
+                state["lastGroups"] = now
+                _sysalert().resolved("approvals:journal", now)
+            except Exception as e:  # noqa: BLE001 - the read-up-to marks did not move; next round reads again
+                logger.warning(f"[Approvals] group messages not read: {type(e).__name__}: {str(e)[:200]}")
+                _sysalert().report("approvals:journal", "Pesan grup cabang untuk Approval Queue tidak terbaca", retrying=True, now=now)
         try:
             if now - state.get("lastPoll", 0) >= POLL_EVERY - 5:
                 poll(state, now)
