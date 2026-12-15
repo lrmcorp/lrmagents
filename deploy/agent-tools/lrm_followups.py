@@ -32,7 +32,7 @@ AGENT = os.environ.get("LORIUM_AGENT", "default").strip() or "default"
 TEST_MODE = os.environ.get("FOLLOWUP_TEST_MODE", "").strip().lower() in ("1", "true", "yes", "on")
 CHASE_HOUR = 10
 CHASE_UNTIL = 13          # a chase missed by a restart still goes out before 13:00, never later that day
-CHASE_AFTER = 24 * 3600
+DECIDED_KEEP = 14 * 86400  # a decision taken in the group keeps the same person's point from being asked again
 OWNER_AFTER = 48 * 3600
 EXTRACT_AFTER = 50 * 60   # a report in parts is complete 45 minutes after its hour
 KEEP = 21 * 86400
@@ -53,12 +53,15 @@ def _day(ts):
     return datetime.datetime.fromtimestamp(ts, WIB).date().isoformat()
 
 
+def chase_due(p, now):
+    """A point is chased the morning after its report day."""
+    return _day(p["since"]) < _day(now)
+
+
 def next_chase(since, now):
     """When a point from `since` is first chased, as "besok 10:00", "hari ini 10:00" or "Sel 15 Des 10:00"."""
-    due = datetime.datetime.fromtimestamp(since + CHASE_AFTER, WIB)
-    at = due.replace(hour=CHASE_HOUR, minute=0, second=0, microsecond=0)
-    if at < due:
-        at += datetime.timedelta(days=1)
+    at = datetime.datetime.fromtimestamp(since, WIB).replace(hour=CHASE_HOUR, minute=0, second=0, microsecond=0) \
+        + datetime.timedelta(days=1)
     today = datetime.datetime.fromtimestamp(now, WIB).date()
     if at.date() == today + datetime.timedelta(days=1):
         return "besok 10:00"
@@ -192,19 +195,26 @@ Aturan:
 - problem: masalahnya, paling banyak 12 kata.
 - need: apa yang harus dijawab admin, paling banyak 12 kata.
 - same_as: id dari POIN TERBUKA kalau orang dan masalahnya sama, selain itu "".
+- Lewati poin tentang orang dan masalah yang sudah ada di SUDAH DIPUTUSKAN (misalnya pembatalan yang sudah diputuskan hangus): jangan tanyakan reschedule atau refund lagi.
 Jawab hanya JSON: {{"points": [{{"name": "", "problem": "", "need": "", "same_as": ""}}]}}, atau {{"points": []}}.
 
 POIN TERBUKA DI GRUP INI:
 {open}
+
+SUDAH DIPUTUSKAN DI GRUP INI:
+{decided}
 
 LAPORAN ({when} WIB):
 {report}"""
 
 _CHECK = """Poin laporan di grup WhatsApp "{group}" yang menunggu jawaban admin, lalu pesan admin di grup itu.
 Untuk setiap poin, nilai apakah admin sudah menjawab atau menyelesaikannya: jawaban jelas tentang orang dan masalah itu (sudah dihubungi dan hasilnya, sudah beres, kabar terbaru, atau alasan tidak bisa). Sapaan, "oke", "siap", atau "nanti dicek" tanpa hasil belum dihitung jawaban.
+Jawaban umum untuk semua poin sekaligus ("semua sudah teratasi", "aman semua", "sudah beres semua") tanpa menyebut orang dan hasilnya BUKAN jawaban: answered false, vague true.
+Keputusan yang sudah diambil di grup tentang orang itu (misalnya "Ratih K Untar hangus", "refund tidak diberikan", "reschedule ke Sabtu") adalah jawaban: answered true, decision berisi keputusannya (paling banyak 8 kata).
 Hanya pesan yang waktunya sesudah "sejak" poin itu yang dihitung.
 msg: nomor pesan yang menjawab, 0 kalau belum. note: inti jawaban dengan nama admin, paling banyak 15 kata, "" kalau belum. Tanpa nomor telepon.
-Jawab hanya JSON: {{"answers": [{{"id": "F1", "answered": false, "msg": 0, "note": ""}}]}}, satu entri per poin.
+vague: true kalau admin hanya menjawab umum untuk semua poin. decision: keputusan kalau ada, selain itu "".
+Jawab hanya JSON: {{"answers": [{{"id": "F1", "answered": false, "msg": 0, "note": "", "vague": false, "decision": ""}}]}}, satu entri per poin.
 
 POIN:
 {points}
@@ -229,12 +239,32 @@ def _named_in(name, report):
     return bool(words) and all(w in report.lower() for w in words)
 
 
+def _same_person(a, b):
+    wa = {w for w in re.findall(r"\w+", (a or "").lower()) if len(w) >= 3}
+    wb = {w for w in re.findall(r"\w+", (b or "").lower()) if len(w) >= 3}
+    return bool(wa) and bool(wb) and (wa <= wb or wb <= wa)
+
+
+_BLANKET = re.compile(r"(?i)\b(semua|semuanya|all)\b.*\b(sudah|udah|aman|beres|teratasi|selesai|done|clear|oke)\b"
+                      r"|\b(sudah|udah)\s+(teratasi|beres|aman|selesai)\s+(semua|semuanya)\b")
+
+
+def vague_text(points):
+    lines = ["Terima kasih. Mohon rincian per poin, supaya bisa dicatat:"]
+    for i, p in enumerate(sorted(points, key=lambda p: (p["since"], p["id"])), 1):
+        head = f"{p['name']} - {p['problem']}" if p["name"] else p["problem"]
+        lines.append(f"{i}. {head}. Perlu: {p['need']}.")
+    return "\n".join(lines)
+
+
 def extract(store, group, key, report, start, now, model=None):
     """New points of one report into the store (or the report added to matching open points)."""
     jid, name = group.get("jid"), group.get("name") or group.get("jid")
     opened = _points(store, jid, "OPEN")
     listing = "\n".join(f"{p['id']} | {p['name'] or '-'} | {p['problem']}" for p in opened) or "(tidak ada)"
-    items = notes.ask(_EXTRACT.format(group=name, open=listing, when=start.strftime("%H:%M"), report=report["text"][:6000]),
+    decided = [p for p in _points(store, jid, "SELESAI") if p.get("decision") and now - p["since"] < DECIDED_KEEP]
+    shown = "\n".join(f"{p['name'] or '-'} | {p['problem']} | keputusan: {p['decision']}" for p in decided) or "(tidak ada)"
+    items = notes.ask(_EXTRACT.format(group=name, open=listing, decided=shown, when=start.strftime("%H:%M"), report=report["text"][:6000]),
                       model, parse=_json("points"), tag="Followups")
     points = store.setdefault("points", {})
     for item in items:
@@ -245,6 +275,8 @@ def extract(store, group, key, report, start, now, model=None):
             continue
         who, problem, need = _clean(item.get("name"), 6), _clean(item.get("problem"), 16), _clean(item.get("need"), 16)
         if not problem or (who and not _named_in(who, report["text"])):
+            continue
+        if who and any(_same_person(who, d["name"]) for d in decided):  # already decided in the group: not asked again
             continue
         store["next"] = int(store.get("next") or 0) + 1
         pid = f"F{store['next']}"
@@ -269,14 +301,30 @@ def check(store, group, now, model=None):
     answers = notes.ask(_CHECK.format(group=name, points=listing, messages=shown[-8000:]), model, parse=_json("answers"), tag="Followups")
     verdict = {str(a.get("id")): a for a in answers}
     upto = msgs[-1]["at"] / 1000
+    vague = []
     for p in due:
         a = verdict.get(p["id"]) or {}
-        if a.get("answered") is True:
-            n = a.get("msg") if isinstance(a.get("msg"), int) else 0
-            hit = msgs[n - 1] if 1 <= n <= len(msgs) else None
-            if hit is not None and hit["at"] / 1000 > p["since"]:  # it must point at a real message sent after the report
-                p.update(status="SELESAI", answeredAt=hit["at"] / 1000, note=_clean(a.get("note"), 20))
+        n = a.get("msg") if isinstance(a.get("msg"), int) else 0
+        hit = msgs[n - 1] if 1 <= n <= len(msgs) else None
+        decision = _clean(a.get("decision"), 10)
+        # A blanket "semua sudah teratasi" that names nobody is not an answer, whatever the model said.
+        blanket = hit is not None and _BLANKET.search(hit["text"] or "") and not decision \
+            and not (p["name"] and _same_person(p["name"], hit["text"]))
+        if a.get("answered") is True and hit is not None and hit["at"] / 1000 > p["since"] and not blanket:
+            p.update(status="SELESAI", answeredAt=hit["at"] / 1000, note=_clean(a.get("note"), 20))
+            if decision:
+                p["decision"] = decision
+        else:
+            # Any blanket message after the report asks for detail on every point still open.
+            last = max((e["at"] / 1000 for e in msgs if e["at"] / 1000 > p["since"] and _BLANKET.search(e.get("text") or "")), default=0)
+            if a.get("vague") is True:
+                last = max(last, hit["at"] / 1000 if hit is not None else upto)
+            if last and (p.get("vagueAsked") or 0) < last:
+                vague.append(p)
+                p["vagueAsked"] = last
         p["checkedUpTo"] = upto
+    if vague:
+        store.setdefault("vague", {})[jid] = [p["id"] for p in vague]
     return True
 
 
@@ -362,11 +410,27 @@ def run_once(journal=None, send=None, model=None, now=None, store=None, persist=
 
     t = datetime.datetime.fromtimestamp(now, WIB)
     today = t.date().isoformat()
+    for jid, ids in list((store.get("vague") or {}).items()):
+        asked = [store["points"][i] for i in ids if i in store.get("points", {}) and store["points"][i]["status"] == "OPEN"]
+        if asked:
+            text = vague_text(asked)
+            try:
+                if TEST_MODE:
+                    text = f"[TES - seharusnya ke grup {asked[0]['group']}]\n{text}"
+                    send("/whatsapp/internal/notify-owner", {"agentId": AGENT, "text": text})
+                    sent.append(("owner", text))
+                else:
+                    send("/whatsapp/internal/send", {"agentId": AGENT, "chat": jid, "text": text})
+                    sent.append((jid, text))
+            except Exception as e:  # noqa: BLE001 - asked again with the next chase instead
+                logger.warning(f"[Followups] detail request to {jid} not sent: {type(e).__name__}")
+        store["vague"].pop(jid, None)
+    persist(store)
     if failed or store.get("chaseDay") == today or not (CHASE_HOUR <= t.hour < CHASE_UNTIL):
         return sent
     done = store.setdefault("chasedGroups", {}).setdefault(today, [])
     for jid in sorted({p["jid"] for p in _points(store, status="OPEN")}):
-        due = [p for p in _points(store, jid, "OPEN") if now - p["since"] >= CHASE_AFTER]
+        due = [p for p in _points(store, jid, "OPEN") if chase_due(p, now)]
         if not due or jid in done:
             continue
         text = chase_text(due)

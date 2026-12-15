@@ -117,7 +117,10 @@ model.points = [[{"name": "Josephine", "problem": "belum dihubungi", "need": "ka
 model.answers = {"F2": {"id": "F2", "answered": True, "msg": 2, "note": "Sinta: refund sudah ditransfer"}}
 model.calls.clear()
 run(sec(13, 10, 5))
-check("not chased before 24 hours", not gw.to_groups() and store["chaseDay"] == "2026-12-13")
+first = ("Mohon update poin laporan yang belum dijawab:\n"
+         "1. Josephine - belum dihubungi soal perpanjangan paket (sejak Sab 12 Des 20:00). Perlu: kapan Josephine dihubungi dan hasilnya.\n"
+         "2. Andi - minta refund kelas batal (sejak Sab 12 Des 20:00). Perlu: status refund Andi.")
+check("last night's points are chased the next morning", [b["text"] for b in gw.to_groups()] == [first] and store["chaseDay"] == "2026-12-13")
 check("a member greeting before the check is judged once", [c[0] for c in model.calls] == ["check"] and store["points"]["F2"]["status"] == "OPEN")
 run(sec(13, 11, 0))
 check("repeated point joins the open one", len(store["points"]) == 2 and len(store["points"]["F1"]["reports"]) == 2)
@@ -127,29 +130,29 @@ model.calls.clear()
 run(sec(13, 11, 5))
 check("no new admin message, no model call", model.calls == [])
 
-# 14 Dec 10:00: Josephine is 38 hours open -> chased once, Andi (SELESAI) never.
+# 14 Dec 10:00: Josephine chased again, Andi (SELESAI) not.
 run(sec(14, 10, 1))
 expected = ("Mohon update poin laporan yang belum dijawab:\n"
             "1. Josephine - belum dihubungi soal perpanjangan paket (sejak Sab 12 Des 20:00). Perlu: kapan Josephine dihubungi dan hasilnya.")
-check("chase sent once to the group, exact format", [(b["chat"], b["text"], b["agentId"]) for b in gw.to_groups()] == [(PIK, expected, "default")])
-check("chase time recorded", store["points"]["F1"]["chased"] == [sec(14, 10, 1)] and store["points"]["F2"]["chased"] == [])
+check("chase sent once to the group, exact format", [(b["chat"], b["text"], b["agentId"]) for b in gw.to_groups()][1:] == [(PIK, expected, "default")])
+check("chase time recorded", store["points"]["F1"]["chased"] == [sec(13, 10, 5), sec(14, 10, 1)] and store["points"]["F2"]["chased"] == [sec(13, 10, 5)])
 check("nothing to the owner before 48 hours", gw.to_owner() == [])
 restarted = json.loads(json.dumps(store))
 f.run_once([pik], gw, model, sec(14, 10, 6), restarted)
 f.run_once([pik], gw, model, sec(14, 12, 0), restarted)
-check("restart: not sent twice the same day", len(gw.to_groups()) == 1)
+check("restart: not sent twice the same day", len(gw.to_groups()) == 2)
 
 # 15 Dec 10:00: chased again, and the owner gets the >48h list once.
 store = restarted
 run(sec(15, 10, 1))
-check("chased again the next day", len(gw.to_groups()) == 2 and len(store["points"]["F1"]["chased"]) == 2)
+check("chased again the next day", len(gw.to_groups()) == 3 and len(store["points"]["F1"]["chased"]) == 3)
 owner = gw.to_owner()
 check("owner list once, after the chase", len(owner) == 1 and gw.sent[-1][0].endswith("/notify-owner") and owner[0] ==
       "Belum dijawab admin (>48 jam)\n1. Daily Dose PIK2 - ADM: Josephine - belum dihubungi soal perpanjangan paket "
-      "(sejak Sab 12 Des 20:00; ditagih Sen 14 Des 10:01, Sel 15 Des 10:01)\n"
+      "(sejak Sab 12 Des 20:00; ditagih Min 13 Des 10:05, Sen 14 Des 10:01, Sel 15 Des 10:01)\n"
       "Balas TUTUP 1 3 atau TUTUP semua kalau tidak perlu ditagih lagi.")
 run(sec(15, 10, 30))
-check("owner list not repeated that day", len(gw.to_owner()) == 1 and len(gw.to_groups()) == 2)
+check("owner list not repeated that day", len(gw.to_owner()) == 1 and len(gw.to_groups()) == 3)
 
 # Answered after the chase -> SELESAI, never chased again, nothing to the owner.
 pik["entries"].append({"at": ms(15, 12, 0), "kind": "member", "who": "Rina", "text": "Josephine sudah ditelepon, perpanjang Jumat"})
@@ -157,7 +160,7 @@ model.answers = {"F1": {"id": "F1", "answered": True, "msg": 3, "note": "Rina: s
 run(sec(15, 12, 5))
 check("answer after the chase -> SELESAI", store["points"]["F1"]["status"] == "SELESAI")
 run(sec(16, 10, 1))
-check("SELESAI never chased, owner told nothing", len(gw.to_groups()) == 2 and len(gw.to_owner()) == 1)
+check("SELESAI never chased, owner told nothing", len(gw.to_groups()) == 3 and len(gw.to_owner()) == 1)
 
 # A message from before a point's report does not close it, even when the model says so.
 early = {"jid": "e@g.us", "name": "NEW MGT - ADM", "entries": [
@@ -250,7 +253,7 @@ n.run_once(journal, write, dm, sec(12, 20, 30), drive, fu)
 text = writes[-1]["content"]
 check("drive: no 'Belum ada' in Analisa/Tindakan", "Belum ada" not in text)
 check("drive: not yet chased says when it will be", "Analisa Lorium: Belum ditagih; ditagih otomatis lusa" not in text
-      and "Analisa Lorium: Belum ditagih; ditagih otomatis Sen 14 Des 10:00 jika belum dijawab: Josephine" in text
+      and "Analisa Lorium: Belum ditagih; ditagih otomatis besok 10:00 jika belum dijawab: Josephine" in text
       and "Tindakan/keputusan yang dikirim Lorium ke grup: Belum ditagih" in text)
 check("drive: the prompt carries the chase status", "STATUS TAGIHAN" in dm.calls[-1][1] and "Josephine" in dm.calls[-1][1].split("STATUS TAGIHAN")[1])
 fu["points"]["F1"]["chased"] = [sec(14, 10, 1)]
@@ -269,7 +272,8 @@ check("status text after a chase", status == "Ditagih ke grup Sen 14 Des 10:01, 
 check("fill: empty and 'Belum ada' become the chase", n.fill_lorium_fields("Analisa Lorium:\nBelum ada.\nTindakan/keputusan yang dikirim Lorium ke grup: -", "X")
       == "Analisa Lorium: X\nTindakan/keputusan yang dikirim Lorium ke grup: X")
 check("fill: Lorium's own analysis kept", n.fill_lorium_fields("Analisa Lorium: minta bukti transfer", "X") == "Analisa Lorium: minta bukti transfer")
-check("next chase wording", f.next_chase(sec(13, 10), sec(13, 11)) == "besok 10:00" and f.next_chase(sec(12, 20), sec(12, 21)) == "Sen 14 Des 10:00")
+check("next chase wording", f.next_chase(sec(13, 10), sec(13, 11)) == "besok 10:00" and f.next_chase(sec(12, 20), sec(12, 21)) == "besok 10:00"
+      and f.next_chase(sec(13, 10), sec(12, 9)) == "Sen 14 Des 10:00")
 
 # Lorium's chase post is journaled as a report at 10:00; it is not part of that day's report.
 mixed = {"jid": PIK, "name": "x", "entries": [
@@ -297,6 +301,39 @@ st = f.load()
 f._apply_closed(st, 5)
 check("TUTUP semua closes all", all(p["status"] == "SELESAI" for p in st["points"].values()))
 check("other text is not TUTUP", f.owner_close("ok A1") is None)
+
+_fresh = pathlib.Path(tempfile.mkdtemp())
+f._path = lambda: _fresh / "lrm_followups.json"  # no TUTUP file from the test above
+
+# "Semua sudah teratasi" with no detail: not SELESAI, the group is asked for detail per point once.
+vg = {"jid": "v@g.us", "name": "Daily Dose Untar - ADM", "entries": [
+    {"at": ms(14, 20, 0), "kind": "report", "who": "Lorium", "text": "Laporan 20:00\nMaya belum bayar.\nRatih K minta reschedule atau refund."},
+    {"at": ms(14, 21, 30), "kind": "member", "who": "Dewi", "text": "Semua sudah teratasi ya"},
+]}
+m3, g3, s3 = Model(), Gateway(), {}
+m3.points = [[{"name": "Maya", "problem": "belum bayar", "need": "status pembayaran Maya", "same_as": ""},
+              {"name": "Ratih K", "problem": "minta reschedule atau refund", "need": "reschedule atau refund", "same_as": ""}]]
+m3.answers = {"F1": {"id": "F1", "answered": True, "msg": 1, "note": "Dewi: semua teratasi"}}
+f.run_once([vg], g3, m3, sec(14, 21, 35), s3)
+check("blanket answer is not SELESAI", s3["points"]["F1"]["status"] == "OPEN" and s3["points"]["F2"]["status"] == "OPEN")
+asks = [b["text"] for b in g3.to_groups()]
+check("blanket answer -> one request for detail per point", len(asks) == 1 and asks[0].startswith("Terima kasih. Mohon rincian per poin")
+      and "1. Maya - belum bayar. Perlu: status pembayaran Maya." in asks[0] and "2. Ratih K" in asks[0])
+f.run_once([vg], g3, m3, sec(14, 21, 50), s3)
+check("detail asked once per blanket message", len(g3.to_groups()) == 1)
+
+# A decision in the group (hangus) closes the point and the same person is not asked again.
+vg["entries"].append({"at": ms(14, 22, 0), "kind": "member", "who": "Dewi", "text": "Ratih K Untar hangus ya, sudah diinfokan"})
+m3.answers = {"F2": {"id": "F2", "answered": True, "msg": 2, "note": "Dewi: Ratih K hangus", "decision": "hangus"}}
+f.run_once([vg], g3, m3, sec(14, 22, 5), s3)
+check("decision -> SELESAI with the decision", s3["points"]["F2"]["status"] == "SELESAI" and s3["points"]["F2"]["decision"] == "hangus")
+vg["entries"].append({"at": ms(15, 10, 0), "kind": "report", "who": "Lorium", "text": "Laporan 10:00\nRatih K minta reschedule atau refund."})
+m3.points = [[{"name": "Ratih K", "problem": "minta reschedule atau refund", "need": "reschedule atau refund", "same_as": ""}]]
+m3.answers = {}
+f.run_once([vg], g3, m3, sec(15, 10, 55), s3)
+check("decided person is not asked again", not any(p["name"] == "Ratih K" and p["status"] == "OPEN" for p in s3["points"].values()))
+check("the decision is shown to the reader of the next report", "Ratih K | minta reschedule atau refund | keputusan: hangus"
+      in [c[1] for c in m3.calls if c[0] == "extract"][-1])
 
 print("FAILED" if FAILS else "ALL PASSED")
 sys.exit(1 if FAILS else 0)
