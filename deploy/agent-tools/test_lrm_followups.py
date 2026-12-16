@@ -374,5 +374,16 @@ pts = st["points"]
 check("admin decision without a role: closes only its own point, not final",
       pts["F1"]["status"] == "SELESAI" and not pts["F1"].get("decidedBy") and pts["F2"]["status"] == "OPEN")
 
+# Notes about Lorium's own automatic replies are never chased in a branch group.
+check("auto-reply note is not an admin task", not f.admin_task({"problem": "Balasan otomatis menyebut identitas cabang keliru",
+                                                                 "need": "Perbaiki identitas cabang pada balasan otomatis"}))
+check("member point is an admin task", f.admin_task({"problem": "belum bayar", "need": "status pembayaran Maya"}))
+old = {"points": {"F9": {"id": "F9", "jid": "x@g.us", "group": "G", "since": sec(12, 20), "name": "", "status": "OPEN",
+                         "problem": "Balasan otomatis menyebut identitas cabang keliru", "need": "Perbaiki balasan otomatis",
+                         "chased": [], "reports": []}}}
+g9 = Gateway()
+f.run_once([], g9, Model(), sec(16, 10, 1), old)
+check("an open auto-reply note is closed and not chased", old["points"]["F9"]["status"] == "SELESAI" and not g9.to_groups())
+
 print("FAILED" if FAILS else "ALL PASSED")
 sys.exit(1 if FAILS else 0)

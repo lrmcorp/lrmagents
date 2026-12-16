@@ -54,9 +54,17 @@ def _day(ts):
     return datetime.datetime.fromtimestamp(ts, WIB).date().isoformat()
 
 
+_NOT_ADMIN = re.compile(r"(?i)\b(otomatis|lorium|bot|chatbot|ai|agent|lrmagent|auto[- ]?reply|balasan sistem)\b")
+
+
+def admin_task(p):
+    """Notes about Lorium or its automatic replies are not the branch admin's to answer."""
+    return not _NOT_ADMIN.search(f"{p.get('problem', '')} {p.get('need', '')}")
+
+
 def chase_due(p, now):
     """A point is chased the morning after its report day."""
-    return _day(p["since"]) < _day(now)
+    return _day(p["since"]) < _day(now) and admin_task(p)
 
 
 def next_chase(since, now):
@@ -191,6 +199,7 @@ _EXTRACT = """Dari laporan operasional Lorium di grup WhatsApp "{group}" di bawa
 Aturan:
 - Hanya poin yang tertulis di laporan. Jangan menambah poin, nama atau fakta.
 - Lewati poin yang di laporan sudah tertulis selesai atau beres.
+- Lewati catatan tentang Lorium, balasan otomatis, bot, AI atau sistem LRMagent sendiri: itu bukan tugas admin cabang.
 - Tanpa nomor telepon, password, atau detail penyakit (tulis "alasan kesehatan").
 - name: nama member/lead persis seperti tertulis di laporan, "" kalau poinnya tidak tentang satu orang.
 - problem: masalahnya, paling banyak 12 kata.
@@ -276,7 +285,8 @@ def extract(store, group, key, report, start, now, model=None):
                 same["reports"].append(key)
             continue
         who, problem, need = _clean(item.get("name"), 6), _clean(item.get("problem"), 16), _clean(item.get("need"), 16)
-        if not problem or (who and not _named_in(who, report["text"])):
+        if not problem or (who and not _named_in(who, report["text"])) \
+                or not admin_task({"problem": problem, "need": need}):
             continue
         if who and any(_same_person(who, d["name"]) for d in decided):  # already decided in the group: not asked again
             continue
@@ -396,6 +406,9 @@ def run_once(journal=None, send=None, model=None, now=None, store=None, persist=
         persist = persist or save
     persist = persist or (lambda s: None)
     _apply_closed(store, now)
+    for p in _points(store, status="OPEN"):
+        if not admin_task(p):  # points read before this rule existed
+            p.update(status="SELESAI", answeredAt=now, note="bukan tugas admin")
     if journal is None:
         from config import conf
         req = urllib.request.Request(f"{notes.GATEWAY}/whatsapp/internal/journal?hours=72",
