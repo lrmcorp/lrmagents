@@ -119,3 +119,15 @@ test('runProcess: the SIGKILL reaches the whole process group, not just the CLI'
   try { state = fs.readFileSync(`/proc/${pid}/stat`, 'utf8').split(') ')[1][0]; } catch { /* gone */ }
   assert.ok(state === 'gone' || state === 'Z', `grandchild still ${state}`);
 });
+
+test('tool calls: a repeated key is repaired, unreadable markup is never shown', async () => {
+  const { parseToolCalls } = await import('../src/chat.js');
+  const names = new Set(['browser']);
+  const fixed = parseToolCalls('<lrm_tool>{"name":"browser","arguments":{"action":"action":"snapshot"}}</lrm_tool>', names);
+  assert.equal(fixed.calls.length, 1);
+  assert.deepEqual(JSON.parse(fixed.calls[0].function.arguments), { action: 'snapshot' });
+  const bad = parseToolCalls('Sebentar. <lrm_tool>{"name": browser}</lrm_tool>', names);
+  assert.equal(bad.calls.length, 0);
+  assert.equal(bad.rest, 'Sebentar.');
+  assert.equal(bad.broken, true);
+});

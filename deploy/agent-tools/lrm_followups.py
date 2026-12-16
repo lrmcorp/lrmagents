@@ -131,7 +131,16 @@ def owner_close(text, now=None):
         return "Tidak ada daftar Belum dijawab admin yang bisa ditutup."
     rest = m.group(1)
     if re.search(r"(?i)\bsemua\b", rest):
-        picks = list(range(1, len(listed) + 1))
+        everyone = load().get("ownerAll") or listed
+        try:
+            closed = json.loads(_closed_path().read_text())
+        except Exception:
+            closed = {}
+        closed.update({pid: now for pid in everyone})
+        tmp = _closed_path().with_suffix(".tmp")
+        tmp.write_text(json.dumps(closed))
+        tmp.replace(_closed_path())
+        return f"Ditutup, tidak ditagih lagi: semua {len(everyone)} poin."
     else:
         picks = sorted({int(n) for n in re.findall(r"\b\d{1,3}\b", rest)})
     bad = [n for n in picks if not 1 <= n <= len(listed)]
@@ -378,13 +387,33 @@ def owner_order(points):
     return sorted(points, key=lambda p: (p["group"], p["since"]))
 
 
+OWNER_PER_GROUP = 3
+
+
+def owner_shown(points):
+    """The points listed by number: the oldest few per group; the rest are only counted."""
+    by_group = {}
+    for p in owner_order(points):
+        by_group.setdefault(p["group"], []).append(p)
+    return [p for ps in by_group.values() for p in ps[:OWNER_PER_GROUP]]
+
+
 def owner_text(points):
-    lines = ["Belum dijawab admin (>48 jam)"]
-    for i, p in enumerate(owner_order(points), 1):
-        chased = ", ".join(when(t) for t in p.get("chased") or []) or "belum"
-        who = f"{p['name']} - {p['problem']}" if p["name"] else p["problem"]
-        lines.append(f"{i}. {p['group']}: {who} (sejak {when(p['since'])}; ditagih {chased})")
-    lines.append("Balas TUTUP 1 3 atau TUTUP semua kalau tidak perlu ditagih lagi.")
+    by_group = {}
+    for p in owner_order(points):
+        by_group.setdefault(p["group"], []).append(p)
+    lines = [f"Belum dijawab admin lebih dari 2 hari: {len(points)} poin di {len(by_group)} grup", ""]
+    i = 0
+    for group, ps in by_group.items():
+        lines.append(f"{alert.group_name(group)} ({len(ps)})")
+        for p in ps[:OWNER_PER_GROUP]:
+            i += 1
+            who = f"{p['name']}: {p['problem']}" if p["name"] else p["problem"]
+            lines.append(f"{i}. {' '.join(who.split()[:10])}")
+        if len(ps) > OWNER_PER_GROUP:
+            lines.append(f"+{len(ps) - OWNER_PER_GROUP} poin lain, sudah ditagih ke grup")
+        lines.append("")
+    lines.append("Balas TUTUP 1 3 untuk menutup nomor tertentu, atau TUTUP semua.")
     return "\n".join(lines)
 
 
@@ -423,6 +452,10 @@ def run_once(journal=None, send=None, model=None, now=None, store=None, persist=
     alert.resolved("followups:journal", now)
     sent, failed = [], None
     groups = [g for g in journal if notes.wanted(g.get("name") or g.get("jid"))]
+    names = {g.get("jid"): g.get("name") for g in journal if g.get("name") and "@" not in str(g.get("name"))}
+    for p in (store.get("points") or {}).values():  # a point read before its group's name was known
+        if names.get(p.get("jid")) and "@" in str(p.get("group")):
+            p["group"] = names[p["jid"]]
     for group in groups:
         for report, start, _after in notes.cases(group):
             key = f"{group.get('jid')}|{start.isoformat()}"
@@ -501,7 +534,8 @@ def run_once(journal=None, send=None, model=None, now=None, store=None, persist=
             try:
                 send("/whatsapp/internal/notify-owner", {"agentId": AGENT, "text": text})
                 sent.append(("owner", text))
-                store["ownerList"] = [p["id"] for p in owner_order(late)]
+                store["ownerList"] = [p["id"] for p in owner_shown(late)]
+                store["ownerAll"] = [p["id"] for p in late]
             except Exception as e:  # noqa: BLE001
                 logger.warning(f"[Followups] owner list not sent: {type(e).__name__}")
                 return sent

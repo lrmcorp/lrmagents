@@ -148,9 +148,9 @@ run(sec(15, 10, 1))
 check("chased again the next day", len(gw.to_groups()) == 3 and len(store["points"]["F1"]["chased"]) == 3)
 owner = gw.to_owner()
 check("owner list once, after the chase", len(owner) == 1 and gw.sent[-1][0].endswith("/notify-owner") and owner[0] ==
-      "Belum dijawab admin (>48 jam)\n1. Daily Dose PIK2 - ADM: Josephine - belum dihubungi soal perpanjangan paket "
-      "(sejak Sab 12 Des 20:00; ditagih Min 13 Des 10:05, Sen 14 Des 10:01, Sel 15 Des 10:01)\n"
-      "Balas TUTUP 1 3 atau TUTUP semua kalau tidak perlu ditagih lagi.")
+      "Belum dijawab admin lebih dari 2 hari: 1 poin di 1 grup\n\nDaily Dose PIK2 - ADM (1)\n"
+      "1. Josephine: belum dihubungi soal perpanjangan paket\n\n"
+      "Balas TUTUP 1 3 untuk menutup nomor tertentu, atau TUTUP semua.")
 run(sec(15, 10, 30))
 check("owner list not repeated that day", len(gw.to_owner()) == 1 and len(gw.to_groups()) == 3)
 
@@ -384,6 +384,14 @@ old = {"points": {"F9": {"id": "F9", "jid": "x@g.us", "group": "G", "since": sec
 g9 = Gateway()
 f.run_once([], g9, Model(), sec(16, 10, 1), old)
 check("an open auto-reply note is closed and not chased", old["points"]["F9"]["status"] == "SELESAI" and not g9.to_groups())
+
+# Many points: the owner sees at most 3 per group by number, the rest counted; group ids never shown.
+many = [{"id": f"M{i}", "group": "Daily Dose GG - ADM" if i < 5 else "120363415050821942@g.us", "since": i, "name": f"Orang{i}",
+         "problem": "izin cuti belum dijawab admin cabang sampai sekarang sudah lama sekali", "jid": "j"} for i in range(7)]
+txt = f.owner_text(many)
+check("owner list: grouped, 3 per group, rest counted", "Daily Dose GG - ADM (5)" in txt and "+2 poin lain" in txt
+      and "2. Orang6" in txt and "5. Orang2" in txt and "6." not in txt and "@g.us" not in txt and "grup tanpa nama (2)" in txt)
+check("owner list: shown ids match the numbers", [p["id"] for p in f.owner_shown(many)] == ["M5", "M6", "M0", "M1", "M2"])
 
 print("FAILED" if FAILS else "ALL PASSED")
 sys.exit(1 if FAILS else 0)

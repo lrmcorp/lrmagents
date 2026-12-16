@@ -104,21 +104,30 @@ and nothing else. The results arrive in the next message; then continue, call mo
 LRMagent tools:
 `;
 
-function parseToolCalls(text, names) {
+function readToolJson(raw) {
+  const text = raw.replace(/^```(?:json)?\s*|\s*```$/g, '');
+  try { return JSON.parse(text); } catch { /* try the usual slip below */ }
+  // A repeated key such as "action":"action":"snapshot".
+  return JSON.parse(text.replace(/"(\w+)"\s*:\s*"\1"\s*:/g, '"$1":'));
+}
+
+export function parseToolCalls(text, names) {
   const calls = [];
+  let broken = false;
   const rest = text.replace(/<lrm_tool>\s*([\s\S]*?)\s*<\/lrm_tool>/g, (whole, raw) => {
     try {
-      const data = JSON.parse(raw.replace(/^```(?:json)?\s*|\s*```$/g, ''));
+      const data = readToolJson(raw);
       const name = String(data.name || data.tool || '');
       if (names.has(name)) {
         calls.push({ id: `call_${crypto.randomBytes(6).toString('hex')}`, type: 'function',
           function: { name, arguments: JSON.stringify(data.arguments ?? data.args ?? {}) } });
         return '';
       }
-    } catch { /* leave it in the text */ }
-    return whole;
+    } catch { /* unreadable: never shown to the person */ }
+    broken = true;
+    return '';
   });
-  return { calls, rest: rest.trim() };
+  return { calls, rest: rest.trim(), broken };
 }
 
 function clip(text, limit) {
@@ -194,8 +203,9 @@ async function turn(t, folder, { input, messages, tools }, settings) {
   if (!text) text = r.out.trim();
   fs.writeFileSync(started, new Date().toISOString());
   if (catalogue) fs.writeFileSync(toolsFile, toolHash);
-  const { calls, rest } = names.size ? parseToolCalls(text, names) : { calls: [], rest: text };
-  return { text: rest || (calls.length ? '' : '(No reply.)'), toolCalls: calls };
+  const { calls, rest, broken } = names.size ? parseToolCalls(text, names) : { calls: [], rest: text, broken: false };
+  const fallback = broken ? 'Maaf, ada gangguan saat menjalankan perintah. Coba kirim lagi.' : '(No reply.)';
+  return { text: rest || (calls.length ? '' : fallback), toolCalls: calls };
 }
 
 function completion(model, { text, toolCalls }) {
