@@ -932,5 +932,19 @@ empty = reviewed(copy.deepcopy(a15), "OK", "", "")
 check("Claude OK without any text: Lorium's reason, never an empty one", q.digest_line(empty) ==
       "A15 Devi Monika, batal Private Group Sen 10:00: OK, diajukan 17 jam sebelum kelas.")
 
+# A group message naming approval codes goes only to the codes' own branch group.
+_saved_load = q.load
+_now = q.time.time()
+q.load = lambda: {"cases": {
+    "x27": {"code": "A27", "branch": "Daily Dose Untar Kampus 2", "status": "closed", "createdAt": _now},
+    "x32": {"code": "A32", "branch": "Limitless Fitness Jakarta Barat", "status": "decision", "createdAt": _now}}}
+check("A27 (Untar) to the Limitless group is held", "A27 milik cabang Daily Dose Untar Kampus 2" in q.group_send_problem("Keputusan owner untuk A27: TOLAK", "Limitless Fitness - ADM", _now))
+check("A27 to the Untar group goes", q.group_send_problem("Keputusan owner untuk A27: TOLAK", "Daily Dose Untar - ADM", _now) == "")
+check("A32 to the Limitless group goes", q.group_send_problem("A32 disetujui", "Limitless Fitness - ADM", _now) == "")
+check("codes of two branches in one message are held", "beberapa cabang" in q.group_send_problem("A27 dan A32", "Daily Dose Untar - ADM", _now))
+check("an unknown code is held", "A99 tidak ada" in q.group_send_problem("A99 ditolak", "Daily Dose Untar - ADM", _now))
+check("no code, no check", q.group_send_problem("Selamat pagi", "Limitless Fitness - ADM", _now) == "")
+q.load = _saved_load
+
 print(f"\n{len(FAILS)} failed" if FAILS else "\nall passed")
 sys.exit(1 if FAILS else 0)

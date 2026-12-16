@@ -122,6 +122,13 @@ class WhatsAppTool(BaseTool):
             group = next((g for g in groups if wanted and (g.get("jid") == to.strip() or str(g.get("name", "")).lower() == wanted)), None) \
                 or next((g for g in groups if wanted and len(wanted) >= 3 and wanted in str(g.get("name", "")).lower()), None)
             if group:
+                try:
+                    from agent.lrm_approvals import group_send_problem
+                except ImportError:
+                    group_send_problem = None
+                held = group_send_problem(text, group.get("name")) if group_send_problem else ""
+                if held:
+                    return ToolResult.fail(held)
                 via = next((a for a in accounts if a.get("agent") == group.get("agent") and a.get("status") == "connected"), None)
                 if via is None:
                     return ToolResult.fail(f"The number that posts in '{group.get('name')}' is not connected right now; nothing was posted.")

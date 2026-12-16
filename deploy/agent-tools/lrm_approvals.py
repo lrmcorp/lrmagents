@@ -1165,6 +1165,38 @@ def group_for(branch, groups=None):
     return ""
 
 
+_CODE_IN_TEXT = re.compile(r"\bA(\d{1,4})\b")
+
+
+def group_send_problem(text, group_name, now=None):
+    """Why a group message that names approval codes may not go to this group, or "" when it may.
+    Each code's branch comes from its case; the group must be that branch's group, one branch per message."""
+    codes = sorted({f"A{n}" for n in _CODE_IN_TEXT.findall(str(text or ""))}, key=lambda c: int(c[1:]))
+    if not codes:
+        return ""
+    now = now or time.time()
+    month = wib(now).strftime("%Y-%m")
+    state = load()
+    target = re.split(r"\s+-\s+", str(group_name or ""))[0].strip()
+    branches, problems = {}, []
+    for code in codes:
+        cases = [c for c in state["cases"].values() if c["code"] == code and wib(c.get("createdAt", now)).strftime("%Y-%m") == month]
+        case = sorted(cases, key=lambda c: (c.get("status") in OPEN, c.get("createdAt", 0)), reverse=True)[0] if cases else None
+        if not case or not case.get("branch"):
+            problems.append(f"{code} tidak ada di antrean approval bulan ini, jadi cabangnya tidak jelas")
+            continue
+        branches.setdefault(case["branch"], []).append(code)
+        if not target or not same_branch(case["branch"], target):
+            problems.append(f"{code} milik cabang {case['branch']}, bukan grup '{group_name}'")
+    if len(branches) > 1:
+        problems.append("kode dari beberapa cabang: " + "; ".join(f"{b}: {', '.join(cs)}" for b, cs in branches.items()))
+    if not problems:
+        return ""
+    logger.warning(f"[Approvals] group message to {group_name} held: {'; '.join(problems)}")
+    return ("Not sent: " + "; ".join(problems) + ". Send one message per branch, each to that branch's own admin group "
+            "(its name is the branch in the approval file). If the branch is unclear, do not send; tell the owner instead.")
+
+
 def branch_for_group(jid, groups=None):
     """The pilot branch a Lorium admin group belongs to, or ""."""
     for g in groups if groups is not None else gateway_groups():
