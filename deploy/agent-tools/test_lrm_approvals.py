@@ -946,5 +946,42 @@ check("an unknown code is held", "A99 tidak ada" in q.group_send_problem("A99 di
 check("no code, no check", q.group_send_problem("Selamat pagi", "Limitless Fitness - ADM", _now) == "")
 q.load = _saved_load
 
+
+# Claude's non-approval files (KPI-DDGG, GG-YANTI, ...): sent as written to GRUP_WA once, then marked in Drive.
+KPI = ("KODE: KPI-DDGG  \nVERSI\\_FILE\\_LORIUM: -  \nREKOMENDASI\\_CLAUDE: INFO  \nGRUP\\_WA: Daily Dose Green Garden - grup admin  \n"
+       "TEMUAN: Pengumuman KPI.  \nPERTANYAAN\\_ADMIN\\_WA:  \n\\-  \nINFO\\_KE\\_GRUP\\_WA:  \nKPI Admin Desember - Daily Dose Green Garden  \n"
+       "  \nMaria Eva: 75,3. Absen baik.  \nMulai sekarang wajib:  \n1\\. Login PC lewat QR  \nRINGKASAN\\_UNTUK\\_REYNER: dikirim.  \nDITINJAU: 17 Des  ")
+GROUPS = [{"jid": "gg@g.us", "name": "Daily Dose GG - ADM", "agent": q.AGENT}, {"jid": "lf@g.us", "name": "Limitless Fitness - ADM", "agent": q.AGENT}]
+store = {"f1": KPI, "f2": "KODE: X\nGRUP_WA: Cabang Entah - grup admin\nINFO_KE_GRUP_WA: halo", "f3": "KODE: Y\nTERKIRIM_LORIUM: 17 Des 2026 16.00 WIB",
+         "f4": "KODE: A5\nINFO_KE_GRUP_WA: x"}
+files = [{"id": "f1", "name": "KPI-DDGG - claude", "modifiedTime": "t1"}, {"id": "f2", "name": "X - claude", "modifiedTime": "t1"},
+         {"id": "f3", "name": "Y - claude", "modifiedTime": "t1"}, {"id": "f4", "name": "A5 - claude", "modifiedTime": "t1"}]
+marks, sent = {}, []
+st = {"cases": {}}
+n = q.general_round(st, 1765958400, GROUPS, files, read=lambda i, m="": store[i], mark=lambda f, raw, line: marks.__setitem__(f["id"], line),
+                    send=lambda jid, text: sent.append((jid, text)))
+check("general: KPI sent once to the GG admin group", n == 1 and len(sent) == 1 and sent[0][0] == "gg@g.us")
+check("general: text as written, lines kept", sent[0][1].startswith("KPI Admin Desember - Daily Dose Green Garden\n\nMaria Eva: 75,3.")
+      and "1. Login PC lewat QR" in sent[0][1] and "RINGKASAN" not in sent[0][1])
+check("general: TERKIRIM_LORIUM written", marks.get("f1", "").startswith("TERKIRIM_LORIUM: ") and "WIB" in marks["f1"])
+check("general: unknown group -> GAGAL_LORIUM", marks.get("f2", "").startswith("GAGAL_LORIUM: grup"))
+check("general: already sent and A-codes untouched", "f3" not in marks and "f4" not in marks)
+q.general_round(st, 1765958460, GROUPS, files, read=lambda i, m="": store[i], mark=lambda f, raw, line: marks.__setitem__(f["id"], line),
+                send=lambda jid, text: sent.append((jid, text)))
+check("general: never sent twice", len(sent) == 1)
+def boom(jid, text):
+    raise OSError("gateway down")
+st2 = {"cases": {}}
+m2 = {}
+for i in range(q.GENERAL_TRIES):
+    q.general_round(st2, 1765958400 + 60 * i, GROUPS, files[:1], read=lambda i, m="": store[i], mark=lambda f, raw, line: m2.__setitem__(f["id"], line), send=boom)
+check("general: retried, then GAGAL after 5 tries", m2.get("f1", "").startswith("GAGAL_LORIUM: WhatsApp"))
+
+G2 = [{"jid": j, "name": n, "agent": q.AGENT} for j, n in [("sby", "Daily Dose SBY - ADM"), ("pik", "Daily Dose PIK - ADM"),
+      ("ph", "Sunrise Padel PH - ADM"), ("sg", "Sunrise Padel SG - ADM"), ("mk", "Daily Dose MK - ADM"), ("lf", "Limitless Fitness - ADM")]]
+want = {"Daily Dose SBY (Graha Family) - grup admin": "sby", "Daily Dose PIK - ADM": "pik", "Sunrise Padel Permata Hijau - grup admin": "ph",
+        "Sunrise Padel Sunrise Garden - grup admin": "sg", "Daily Dose Muara Karang - grup admin": "mk", "Limitless Fitness - ADM": "lf"}
+check("general: every GRUP_WA in today's files finds its group", all(q.general_group(k, G2)[0] == v for k, v in want.items()))
+
 print(f"\n{len(FAILS)} failed" if FAILS else "\nall passed")
 sys.exit(1 if FAILS else 0)

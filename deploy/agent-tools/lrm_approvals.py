@@ -167,7 +167,7 @@ _BRAND = {"daily", "dose", "dd"}
 
 # Short names the groups use for the branch names the system uses ("Daily Dose GG - ADM" vs "Daily Dose Green Garden").
 ALIASES = {"gg": "green garden", "sby": "surabaya", "mk": "muara karang", "ph": "permata hijau",
-           "pik": "pantai indah kapuk", "untar": "untar"}
+           "pik": "pantai indah kapuk", "untar": "untar", "sg": "sunrise garden"}
 
 
 def _tokens(name):
@@ -1508,7 +1508,7 @@ def tick(state, now, groups=None):
 _CLAUDE_NAME = re.compile(r"(?i)^\s*(A\d{1,4})\s*-\s*claude(?:\s*-\s*v\s*(\d+))?\s*(?:\.(?:txt|md))?\s*$")
 _CLAUDE_KEYS = {"KODE": "code", "CABANG": "branch", "VERSI_FILE_LORIUM": "forVersion", "REKOMENDASI_CLAUDE": "rec", "SETUJU_DENGAN_LORIUM": "agree",
                 "TEMUAN": "findings", "PERTANYAAN_ADMIN_WA": "question", "INFO_KE_GRUP_WA": "info",
-                "RINGKASAN_UNTUK_REYNER": "summary", "DITINJAU": "reviewedAt"}
+                "RINGKASAN_UNTUK_REYNER": "summary", "DITINJAU": "reviewedAt", "GRUP_WA": "group"}
 _CLAUDE_MULTI = ("findings", "question", "info")
 _CLAUDE_RECS = ("OK", "TOLAK", "TANYA_ADMIN", "KEPUTUSAN_OWNER")
 _EMPTY = re.compile(r"(?i)^[\s\-.()]*(kosong|tidak ada|tdk ada|none|n/?a|nihil)?[\s\-.()]*$")
@@ -1603,6 +1603,111 @@ def take_review(state, case, review, ver, f, now):
         last = state.get("lastSummary") or {}
         last["codes"] = [c for c in last.get("codes", []) if c != case["code"]]
         _log(case, now, "Dikeluarkan dari Siap OK: Claude tidak menyarankan OK")
+
+
+# Claude's other files ("KPI-DDGG - claude", "PROMO-SBY - claude", ...): no approval case behind them, the owner
+# has already approved their text. INFO_KE_GRUP_WA and PERTANYAAN_ADMIN_WA go as written to GRUP_WA, once, and the
+# file gets "TERKIRIM_LORIUM: <time>" or "GAGAL_LORIUM: <why>" so the owner and Claude see it in Drive.
+_ANY_CLAUDE = re.compile(r"(?i)^\s*(.+?)\s*-\s*claude(?:\s*-\s*v\s*(\d+))?\s*(?:\.(?:txt|md))?\s*$")
+_DONE_MARK = re.compile(r"(?im)^\W*(TERKIRIM|GAGAL)[\\_ ]+LORIUM\s*:")
+GENERAL_TRIES = 5
+
+
+def stamp_wib(now):
+    t = wib(now)
+    return f"{t.day} {MONTHS[t.month - 1]} {t.year} {t:%H.%M} WIB"
+
+
+def general_group(name, groups):
+    """(jid, title) of the Lorium group GRUP_WA names, or ("", why): the exact group name first, then the branch's
+    admin group ("Daily Dose Green Garden - grup admin" -> "Daily Dose GG - ADM")."""
+    want = re.sub(r"(?i)\s*[-(]?\s*(grup|group)\s+(admin|adm)\s*\)?\s*$", "", str(name or "")).strip(" -")
+    want = re.sub(r"\s*\([^)]*\)", "", want).strip(" -") or want
+    if not want or _EMPTY.fullmatch(want):
+        return "", "GRUP_WA kosong"
+    mine = [g for g in groups if _lorium_group(g)]
+    exact = [g for g in mine if norm(g.get("name")) in (norm(name), norm(want))]
+    if len(exact) == 1:
+        return exact[0]["jid"], exact[0].get("name") or exact[0]["jid"]
+    jid = group_for(want, mine)
+    if jid:
+        return jid, _group_title(jid, mine)
+    return "", f"grup \"{want}\" tidak ditemukan di grup Lorium"
+
+
+def _mark_file(f, raw, line):
+    from agent import lrm_google
+    body = raw.rstrip() + "\n" + line + "\n"
+    lrm_google.drive_upload(f.get("name"), body, None, f["id"])
+
+
+def general_round(state, now, groups=None, files=None, read=None, mark=None, send=None):
+    """Send every non-approval Claude file that has not been sent; returns how many went out, None without Drive."""
+    files = claude_files() if files is None else files
+    if files is None:
+        return None
+    read, mark, send = read or claude_read, mark or _mark_file, send or send_group
+    newest = {}
+    for f in files:
+        m = _ANY_CLAUDE.match(str(f.get("name") or ""))
+        if not m or re.fullmatch(r"(?i)A\d{1,4}", m.group(1).strip()):
+            continue  # approval codes go through the queue
+        code, ver = m.group(1).strip().upper(), int(m.group(2) or 1)
+        if code not in newest or (ver, f.get("modifiedTime") or "") > newest[code][0]:
+            newest[code] = ((ver, f.get("modifiedTime") or ""), f)
+    memo = state.setdefault("generalFiles", {})
+    sent = 0
+    for code, (_, f) in sorted(newest.items()):
+        info = memo.setdefault(f["id"], {})
+        if info.get("done") or info.get("seen") == f.get("modifiedTime"):
+            continue
+        raw = read(f["id"], f.get("mimeType") or "")
+        if _DONE_MARK.search(raw or ""):
+            info.update(done=True)
+            continue
+        review = parse_claude(raw)
+        texts = [review[k] for k in ("info", "question") if review.get(k) and not _EMPTY.fullmatch(review[k])]
+        why = ""
+        if not texts:
+            why = "INFO_KE_GRUP_WA dan PERTANYAAN_ADMIN_WA kosong"
+        else:
+            if groups is None:
+                groups = gateway_groups()
+            jid, title = general_group(review.get("group"), groups)
+            why = "" if jid else title
+            for text in texts if jid else []:
+                held = group_send_problem(text, title, now)
+                if held:
+                    why = "kode approval di teks tidak cocok dengan grup " + title
+        if why:
+            mark(f, raw, f"GAGAL_LORIUM: {why}")
+            info.update(done=True)
+            logger.info(f"[Approvals] {f.get('name')!r} not sent: {why}")
+            continue
+        if TEST_MODE:
+            for text in texts:
+                send_owner(f"[TES - seharusnya ke grup {title}]\n{text}")
+            info["seen"] = f.get("modifiedTime")
+            continue
+        try:
+            for text in texts[info.get("parts", 0):]:
+                send(jid, text)
+                info["parts"] = info.get("parts", 0) + 1
+        except Exception as e:  # noqa: BLE001 - tried again next minute, then written as failed
+            info["tries"] = info.get("tries", 0) + 1
+            logger.warning(f"[Approvals] {f.get('name')!r} not sent ({info['tries']}): {type(e).__name__}: {str(e)[:150]}")
+            if info["tries"] >= GENERAL_TRIES:
+                mark(f, raw, f"GAGAL_LORIUM: WhatsApp tidak terkirim setelah {GENERAL_TRIES} kali coba")
+                info.update(done=True)
+            continue
+        info.update(done=True, sentAt=now)
+        sent += 1
+        logger.info(f"[Approvals] {f.get('name')!r} sent to {title}")
+        try:
+            mark(f, raw, f"TERKIRIM_LORIUM: {stamp_wib(now)}")
+        except Exception as e:  # noqa: BLE001 - sent all the same; never sent twice
+            logger.warning(f"[Approvals] {f.get('name')!r} sent, status not written to Drive: {type(e).__name__}")
+    return sent
 
 
 def gateway_setup():
@@ -2463,6 +2568,12 @@ def run_once(now=None):
             except Exception as e:  # noqa: BLE001 - the read-up-to marks did not move; next round reads again
                 logger.warning(f"[Approvals] group messages not read: {type(e).__name__}: {str(e)[:200]}")
                 _sysalert().report("approvals:journal", "Pesan grup cabang untuk Approval Queue tidak terbaca", retrying=True, now=now)
+        try:
+            general_round(state, now)
+            _sysalert().resolved("approvals:general", now)
+        except Exception as e:  # noqa: BLE001 - next minute again
+            logger.warning(f"[Approvals] Claude files not sent: {type(e).__name__}: {str(e)[:200]}")
+            _sysalert().report("approvals:general", "File Claude di Drive belum bisa dikirim ke grup", retrying=True, now=now)
         try:
             if now - state.get("lastPoll", 0) >= POLL_EVERY - 5:
                 poll(state, now)
