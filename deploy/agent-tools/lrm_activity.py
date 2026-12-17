@@ -13,6 +13,7 @@ import hashlib
 import json
 import os
 import re
+import urllib.parse
 import secrets
 import sqlite3
 import threading
@@ -149,12 +150,50 @@ def summarize(tool, args):
 _REF_LINE = re.compile(r"^\s*\[(\d+)\]\s+(.+)$", re.M)
 
 
+_PAGE_URL = re.compile(r"https?://[^\s\"'<>)\]]+")
+
+
 def remember_refs(executor, result_text):
     """Element labels from a browser snapshot ("[12] button \"Place order\""), so a later
-    click by number can be checked by what it says."""
+    click by number can be checked by what it says. Also the page's address, for staff_panel_refusal."""
     refs = {int(n): label[:200] for n, label in _REF_LINE.findall(str(result_text or ""))}
     if refs:
         executor._lrm_refs = refs
+    page = _PAGE_URL.search(str(result_text or ""))
+    if page:
+        executor._lrm_page = page.group(0)
+
+
+# Membership changes in the branch systems go only through the Approval Queue, after the owner's OK.
+_STAFF_PANELS = ("dailydosepilates.com", "limitlessfitness.id")
+_MEMBERSHIP_CHANGE = re.compile(r"(?i)(approv|setuju|\bacc\b|tolak|reject|perpanj|extend|extension|freeze|expir|berakhir|"
+                                r"masa aktif|end date|valid until|refund|transfer)")
+
+
+def staff_panel_refusal(executor, tool, args):
+    """Refusal for a click or entry that approves, rejects or changes a membership in Daily Dose or Limitless."""
+    if tool != "browser":
+        return None
+    args = args or {}
+    action = str(args.get("action", "")).lower()
+    if action == "navigate" and args.get("url"):
+        executor._lrm_page = str(args.get("url"))
+    if action not in ("click", "press", "submit", "select", "type", "fill"):
+        return None
+    host = urllib.parse.urlparse(str(args.get("url") or getattr(executor, "_lrm_page", "") or "")).netloc.lower()
+    if not any(host == d or host.endswith("." + d) for d in _STAFF_PANELS):
+        return None
+    text = " ".join(str(args.get(k, "")) for k in ("selector", "text", "value", "element", "description"))
+    try:
+        text += " " + (getattr(executor, "_lrm_refs", None) or {}).get(int(args.get("ref")), "")
+    except (TypeError, ValueError):
+        pass
+    if not _MEMBERSHIP_CHANGE.search(text):
+        return None
+    executor._lrm_approval = "blocked: membership change in a branch system"
+    return ("Not done: approving, rejecting or changing a member's dates or package in Daily Dose or Limitless is done "
+            "only by the Approval Queue after the owner's own OK for that A-code. Do not do it in the browser. "
+            "Read the system if needed, and tell the owner or the admin what you found instead.")
 
 
 def risk(tool, args, mode, refs=None):
@@ -375,6 +414,9 @@ def gate(executor, tool_name, arguments, tool_call_id):
             return private
         from agent.lrm_personal import refusal as personal_refusal
         private = personal_refusal(executor, tool_name, arguments)
+        if private:
+            return private
+        private = staff_panel_refusal(executor, tool_name, arguments)
         if private:
             return private
         from agent.lrm_vault_flow import refusal as vault_refusal

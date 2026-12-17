@@ -227,7 +227,7 @@ LAPORAN ({when} WIB):
 {report}"""
 
 _CHECK = """Poin laporan di grup WhatsApp "{group}" yang menunggu jawaban admin, lalu pesan admin di grup itu.
-Untuk setiap poin, nilai apakah admin sudah menjawab atau menyelesaikannya: jawaban jelas tentang orang dan masalah itu (sudah dihubungi dan hasilnya, sudah beres, kabar terbaru, atau alasan tidak bisa). Sapaan, "oke", "siap", atau "nanti dicek" tanpa hasil belum dihitung jawaban.
+Untuk setiap poin, nilai apakah admin sudah menjawab atau menyelesaikannya: jawaban jelas tentang orang dan masalah itu (sudah dihubungi dan hasilnya, sudah beres, kabar terbaru, atau alasan tidak bisa). Sapaan, "oke", "siap", "akan dicek", "belum ada jawaban", atau "bukan tugas admin" belum dihitung jawaban. Jawaban harus menyebut nama orang atau kode poin itu; pesan tentang orang lain tidak menjawab poin ini.
 Jawaban umum untuk semua poin sekaligus ("semua sudah teratasi", "aman semua", "sudah beres semua") tanpa menyebut orang dan hasilnya BUKAN jawaban: answered false, vague true.
 Keputusan yang sudah diambil di grup tentang orang itu (misalnya "Ratih K Untar hangus", "refund tidak diberikan", "reschedule ke Sabtu") adalah jawaban: answered true, decision berisi keputusannya (paling banyak 8 kata).
 Pesan bertanda [OWNER] atau [MANAGEMENT] berasal dari owner atau manajemen. Keputusan mereka tentang orang itu final: answered true, decision berisi keputusannya, walaupun admin kemudian menulis lain.
@@ -267,6 +267,34 @@ def _same_person(a, b):
 
 _BLANKET = re.compile(r"(?i)\b(semua|semuanya|all)\b.*\b(sudah|udah|aman|beres|teratasi|selesai|done|clear|oke)\b"
                       r"|\b(sudah|udah)\s+(teratasi|beres|aman|selesai)\s+(semua|semuanya)\b")
+
+
+# Replies that only promise or report no progress never close a point.
+_NOT_RESOLVED = re.compile(
+    r"(?i)\b(belum|blm)\s+(ada\s+)?(jawaban|kabar|respon|balasan|info|update|dijawab|dibalas|direspon|dihubungi|dicek|tahu)"
+    r"|\b(akan|mau|nanti|segera)\s+(di)?(cek|tanya|tanyakan|konfirmasi|follow\s*up|fu|hubungi)"
+    r"|\b(di)?cek\s+dulu|\bbukan\s+(tugas|tanggung\s*jawab|bagian)|\bmasih\s+(menunggu|nunggu|proses|dicek)|\btunggu\s+kabar")
+
+
+def not_resolved(text):
+    return bool(_NOT_RESOLVED.search(text or ""))
+
+
+def _words(text):
+    return {w for w in re.findall(r"\w+", (text or "").lower()) if len(w) >= 3}
+
+
+def names_point(p, text):
+    """True when the answering message is about this point: it names its A-code, or every person in it,
+    or for an unnamed point shares a word of five letters or more with the problem."""
+    said = _words(text)
+    codes = {c.lower() for c in re.findall(r"\b[Aa]\d+\b", f"{p.get('name') or ''} {p.get('problem') or ''}")}
+    if codes & said:
+        return True
+    people = [n for n in re.split(r"\s*(?:,|/|&|\+|\bdan\b)\s*", p.get("name") or "") if n.strip()]
+    if people:
+        return all(_words(n) & said for n in people)
+    return bool({w for w in _words(p.get("problem")) if len(w) >= 5} & said)
 
 
 def vague_text(points):
@@ -331,7 +359,8 @@ def check(store, group, now, model=None):
 
     for p in due:  # final decisions first, so they also close the same person's other points
         a, hit, decision = read(p)
-        if p["status"] == "OPEN" and hit is not None and hit.get("role") in ROLES and decision and hit["at"] / 1000 > p["since"]:
+        if p["status"] == "OPEN" and hit is not None and hit.get("role") in ROLES and decision and hit["at"] / 1000 > p["since"] \
+                and names_point(p, hit["text"]) and not not_resolved(hit["text"]):
             close_person(store, p, hit, decision, _clean(a.get("note"), 20))
     for p in due:
         if p["status"] != "OPEN":
@@ -340,7 +369,9 @@ def check(store, group, now, model=None):
         # A blanket "semua sudah teratasi" that names nobody is not an answer, whatever the model said.
         blanket = hit is not None and _BLANKET.search(hit["text"] or "") and not decision \
             and not (p["name"] and _same_person(p["name"], hit["text"]))
-        if a.get("answered") is True and hit is not None and hit["at"] / 1000 > p["since"] and not blanket:
+        # The answer must name this point and settle it; "belum ada jawaban" or "akan dicek" never closes it.
+        settled = hit is not None and names_point(p, hit["text"]) and not not_resolved(hit["text"])
+        if a.get("answered") is True and hit is not None and hit["at"] / 1000 > p["since"] and not blanket and settled:
             p.update(status="SELESAI", answeredAt=hit["at"] / 1000, note=_clean(a.get("note"), 20))
             if decision:
                 p["decision"] = decision

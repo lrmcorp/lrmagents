@@ -102,5 +102,18 @@ asked = A.gate(ex, "browser", {"action": "evaluate", "script": "document.title"}
 check("evaluate asks again when switched to ask", asked and "turned off" not in asked, asked)
 del os.environ["LRMAGENT_BROWSER_SCRIPTS"]
 
+# Membership changes in Daily Dose or Limitless go only through the Approval Queue.
+ex = types.SimpleNamespace()
+A.staff_panel_refusal(ex, "browser", {"action": "navigate", "url": "https://staff.dailydosepilates.com/approvals/34"})
+A.remember_refs(ex, '[7] button "Approve"\n[8] button "Lihat detail"\n[9] textbox "Tanggal berakhir"')
+check("staff panel: approve click refused", A.staff_panel_refusal(ex, "browser", {"action": "click", "ref": 7}) is not None)
+check("staff panel: typing a new end date refused",
+      A.staff_panel_refusal(ex, "browser", {"action": "type", "ref": 9, "text": "2027-09-01"}) is not None)
+check("staff panel: reading details allowed", A.staff_panel_refusal(ex, "browser", {"action": "click", "ref": 8}) is None)
+other = types.SimpleNamespace(_lrm_page="https://example.com/x", _lrm_refs={7: 'button "Approve"'})
+check("other sites untouched", A.staff_panel_refusal(other, "browser", {"action": "click", "ref": 7}) is None)
+check("limitless covered", A.staff_panel_refusal(types.SimpleNamespace(_lrm_page="https://limitlessfitness.id/admin"),
+                                                  "browser", {"action": "click", "selector": "button.extend"}) is not None)
+
 print("FAILED" if PASS["f"] else "ALL PASSED")
 sys.exit(1 if PASS["f"] else 0)

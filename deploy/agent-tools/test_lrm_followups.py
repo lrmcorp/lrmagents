@@ -393,5 +393,31 @@ check("owner list: grouped, 3 per group, rest counted", "Daily Dose GG - ADM (5)
       and "2. Orang6" in txt and "5. Orang2" in txt and "6." not in txt and "@g.us" not in txt and "grup tanpa nama (2)" in txt)
 check("owner list: shown ids match the numbers", [p["id"] for p in f.owner_shown(many)] == ["M5", "M6", "M0", "M1", "M2"])
 
+# A point closes only when the answer names it and settles it (16-17 Dec: Octa, Andre/Ten/Shelly).
+check("'belum ada jawaban' does not settle", f.not_resolved("Octa belum ada jawaban kak") and f.not_resolved("nanti dicek dulu")
+      and f.not_resolved("itu bukan tugas admin") and not f.not_resolved("Octa sudah bayar tadi siang"))
+three = {"name": "Andre, Ten, Shelly", "problem": "member sudah diinfokan"}
+check("answer about other people does not name the point",
+      not f.names_point(three, "Ridho dan Christoforus sudah diinfokan") and not f.names_point(three, "Andre sudah diinfokan")
+      and f.names_point(three, "Andre, Ten dan Shelly sudah diinfokan semua"))
+check("A-code names the point", f.names_point({"name": "Shelly", "problem": "A34 bonus referal"}, "a34 sudah diproses"))
+octa = {"points": {"F1": {"id": "F1", "jid": "o@g.us", "group": "Daily Dose PIK2 - ADM", "since": sec(16, 10), "name": "Octa",
+                          "status": "OPEN", "problem": "belum konfirmasi pembayaran", "need": "status bayar Octa",
+                          "chased": [], "reports": []}}}
+og = {"jid": "o@g.us", "name": "Daily Dose PIK2 - ADM",
+      "entries": [{"at": ms(16, 12), "kind": "member", "who": "Rina", "text": "Octa belum ada jawaban kak"}]}
+om = Model()
+om.answers = {"F1": {"id": "F1", "answered": True, "msg": 1, "note": "Rina: Octa belum ada jawaban"}}
+f.check(octa, og, sec(16, 13), om)
+check("Octa: 'belum ada jawaban' keeps the point open", octa["points"]["F1"]["status"] == "OPEN")
+og["entries"].append({"at": ms(16, 14), "kind": "member", "who": "Rina", "text": "Ridho dan Christoforus sudah bayar"})
+om.answers = {"F1": {"id": "F1", "answered": True, "msg": 2, "note": "Rina: sudah bayar"}}
+f.check(octa, og, sec(16, 15), om)
+check("answer about someone else keeps the point open", octa["points"]["F1"]["status"] == "OPEN")
+og["entries"].append({"at": ms(16, 16), "kind": "member", "who": "Rina", "text": "Octa sudah transfer tadi sore"})
+om.answers = {"F1": {"id": "F1", "answered": True, "msg": 3, "note": "Rina: Octa sudah transfer"}}
+f.check(octa, og, sec(16, 17), om)
+check("a real answer naming Octa closes it", octa["points"]["F1"]["status"] == "SELESAI")
+
 print("FAILED" if FAILS else "ALL PASSED")
 sys.exit(1 if FAILS else 0)
