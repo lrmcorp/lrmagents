@@ -794,6 +794,20 @@ patch("web_channel.py", "from channel.web.api.lrm_busy import LrmBusyHandler  # 
       "from channel.web.api.lrm_runs import LrmRunsHandler  # noqa: F401,E402\n")
 patch("web_channel.py", "    '/api/lrm/busy', 'LrmBusyHandler',\n",
       "    '/api/lrm/busy', 'LrmBusyHandler',\n    '/api/lrm/runs', 'LrmRunsHandler',\n")
+# Daily memory notes are written in the language picked in the Vault page (agent/lrm_lang.py), never Chinese.
+patch("web_channel.py", "from channel.web.api.lrm_runs import LrmRunsHandler  # noqa: F401,E402\n",
+      "from channel.web.api.lrm_runs import LrmRunsHandler  # noqa: F401,E402\n"
+      "from channel.web.api.lrm_lang import LrmLangHandler  # noqa: F401,E402\n")
+patch("web_channel.py", "    '/api/lrm/runs', 'LrmRunsHandler',\n",
+      "    '/api/lrm/runs', 'LrmRunsHandler',\n    '/api/lrm/lang', 'LrmLangHandler',\n")
+for _fn, _en in (("_summarize_system_prompt", "SUMMARIZE_SYSTEM_PROMPT"), ("_dream_system_prompt", "DREAM_SYSTEM_PROMPT")):
+    patch("agent/memory/summarizer.py",
+          f"def {_fn}() -> str:\n    return {_en}_EN if _is_en() else {_en}_ZH\n",
+          f"def {_fn}() -> str:\n    from agent.lrm_lang import rule as _lrm_rule\n    return {_en}_EN + _lrm_rule()\n", root=app)
+for _fn, _en in (("_summarize_user_prompt", "SUMMARIZE_USER_PROMPT"), ("_dream_user_prompt", "DREAM_USER_PROMPT")):
+    patch("agent/memory/summarizer.py",
+          f"def {_fn}() -> str:\n    return {_en}_EN if _is_en() else {_en}_ZH\n",
+          f"def {_fn}() -> str:\n    return {_en}_EN\n", root=app)
 # The owner's iPhone (Apple Shortcuts): the daily brief and Sora, behind its own token (lrm_shortcut.py).
 patch("web_channel.py", "from channel.web.api.lrm_runs import LrmRunsHandler  # noqa: F401,E402\n",
       "from channel.web.api.lrm_runs import LrmRunsHandler  # noqa: F401,E402\n"

@@ -37,6 +37,7 @@
   .topbar .title { font-weight: 700; margin: 0 8px 0 4px; display: flex; align-items: center; gap: 8px; white-space: nowrap; }
   .topbar .title i { color: var(--brand); }
   .agent-select { border: 1px solid var(--line); background: var(--surface-2); border-radius: 8px; padding: 4px 8px; max-width: 180px; }
+  .lang-select { max-width: 150px; }
   .spacer { flex: 1; }
   .body { display: grid; grid-template-columns: var(--left-w, 270px) 1fr var(--right-w, 280px); min-height: 0; }
   .body.no-left { grid-template-columns: 0 1fr var(--right-w, 280px); }
@@ -362,6 +363,7 @@
     <button class="icon-btn" id="toggle-left" title="Toggle file explorer" aria-pressed="true"><i class="fa-solid fa-table-columns"></i></button>
     <div class="title"><i class="fa-solid fa-gem"></i><span>Vault</span></div>
     <select class="agent-select" id="agent" title="Which agent's memory to show (your vault notes are the same for every agent)"></select>
+    <select class="agent-select lang-select" id="mem-lang" aria-label="Daily notes language" title="Language the agents write their daily notes in" hidden></select>
     <div class="spacer"></div>
     <button class="icon-btn" id="btn-switcher" title="Quick switcher (Ctrl/⌘ O)"><i class="fa-solid fa-magnifying-glass"></i></button>
     <button class="icon-btn" id="btn-daily" title="Open today's daily note"><i class="fa-regular fa-calendar"></i></button>

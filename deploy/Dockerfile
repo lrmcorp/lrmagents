@@ -30,6 +30,9 @@ COPY deploy/agent-tools/lrm_org.py /app/agent/lrm_org.py
 COPY deploy/agent-tools/lrm_org_api.py /app/channel/web/api/lrm_org.py
 COPY deploy/agent-tools/lrm_busy_api.py /app/channel/web/api/lrm_busy.py
 COPY deploy/agent-tools/lrm_runs_api.py /app/channel/web/api/lrm_runs.py
+# Language of the agents' daily memory notes (picked in the Vault page).
+COPY deploy/agent-tools/lrm_lang.py /app/agent/lrm_lang.py
+COPY deploy/agent-tools/lrm_lang_api.py /app/channel/web/api/lrm_lang.py
 # Approvals and activity log: recorder/gate, API and page (page copied with the brand files).
 COPY deploy/agent-tools/lrm_activity.py /app/agent/lrm_activity.py
 COPY deploy/agent-tools/lrm_origin.py /app/agent/lrm_origin.py

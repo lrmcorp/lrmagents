@@ -2847,3 +2847,30 @@ async function start() {
   setInterval(() => { if (document.visibilityState === 'visible' && !allTabs().some((t) => t.saving)) loadIndex({ quiet: true }); }, 15000);
 }
 start();
+
+// Language the agents write their daily notes in; Chinese lines already written are translated in the background.
+(async () => {
+  const select = $('#mem-lang');
+  if (!select) return;
+  try {
+    const r = await fetch('/api/lrm/lang', { credentials: 'same-origin' });
+    if (!r.ok) return;
+    const data = await r.json();
+    for (const [code, name] of Object.entries(data.options || {})) {
+      const opt = document.createElement('option');
+      opt.value = code;
+      opt.textContent = name.replace(/ \(.*\)$/, '') === 'Indonesian' ? 'Bahasa Indonesia' : name;
+      select.append(opt);
+    }
+    select.value = data.memory;
+    select.hidden = false;
+  } catch { return; }
+  select.addEventListener('change', async () => {
+    try {
+      const r = await fetch('/api/lrm/lang', { method: 'POST', credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ memory: select.value }) });
+      if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || 'Could not change the language');
+      toast(`Daily notes will be written in ${select.selectedOptions[0].textContent}`);
+    } catch (e) { fail(e); }
+  });
+})();
