@@ -983,5 +983,21 @@ want = {"Daily Dose SBY (Graha Family) - grup admin": "sby", "Daily Dose PIK - A
         "Sunrise Padel Sunrise Garden - grup admin": "sg", "Daily Dose Muara Karang - grup admin": "mk", "Limitless Fitness - ADM": "lf"}
 check("general: every GRUP_WA in today's files finds its group", all(q.general_group(k, G2)[0] == v for k, v in want.items()))
 
+# WhatsApp unlinked (503): files wait without failing; a file marked failed by WhatsApp is sent once it is back.
+class Down(Exception):
+    status = 503
+def down(jid, text):
+    raise Down("WhatsApp is not connected for this agent")
+st3, m3, s3 = {"cases": {}}, {}, []
+for i in range(8):
+    q.general_round(st3, 1765958400 + 60 * i, GROUPS, files[:1], read=lambda i, m="": store[i], mark=lambda f, raw, line: m3.__setitem__(f["id"], line), send=down)
+check("general: unlinked WhatsApp never writes GAGAL", "f1" not in m3)
+store["f9"] = KPI + "\nGAGAL_LORIUM: WhatsApp tidak terkirim setelah 5 kali coba\n"
+written = {}
+q.general_round(st3, 1765960000, GROUPS, [{"id": "f9", "name": "KPI-DDGG - claude", "modifiedTime": "t9"}], read=lambda i, m="": store[i],
+                mark=lambda f, raw, line: written.__setitem__(f["id"], raw + "|" + line), send=lambda jid, text: s3.append(jid))
+check("general: earlier WhatsApp failure is resent, its GAGAL line removed",
+      s3 == ["gg@g.us"] and "GAGAL_LORIUM" not in written["f9"].split("|")[0] and written["f9"].split("|")[1].startswith("TERKIRIM_LORIUM"))
+
 print(f"\n{len(FAILS)} failed" if FAILS else "\nall passed")
 sys.exit(1 if FAILS else 0)

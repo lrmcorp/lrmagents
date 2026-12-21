@@ -1610,6 +1610,8 @@ def take_review(state, case, review, ver, f, now):
 # file gets "TERKIRIM_LORIUM: <time>" or "GAGAL_LORIUM: <why>" so the owner and Claude see it in Drive.
 _ANY_CLAUDE = re.compile(r"(?i)^\s*(.+?)\s*-\s*claude(?:\s*-\s*v\s*(\d+))?\s*(?:\.(?:txt|md))?\s*$")
 _DONE_MARK = re.compile(r"(?im)^\W*(TERKIRIM|GAGAL)[\\_ ]+LORIUM\s*:")
+# A failure only because WhatsApp did not deliver is retried: that line is removed when the file goes out.
+_WA_FAILED = re.compile(r"(?im)^\W*GAGAL[\\_ ]+LORIUM\s*:\s*WhatsApp tidak terkirim[^\n]*\n?")
 GENERAL_TRIES = 5
 
 
@@ -1655,13 +1657,15 @@ def general_round(state, now, groups=None, files=None, read=None, mark=None, sen
         code, ver = m.group(1).strip().upper(), int(m.group(2) or 1)
         if code not in newest or (ver, f.get("modifiedTime") or "") > newest[code][0]:
             newest[code] = ((ver, f.get("modifiedTime") or ""), f)
-    memo = state.setdefault("generalFiles", {})
+    memo = state.setdefault("generalFiles2", {})
     sent = 0
     for code, (_, f) in sorted(newest.items()):
         info = memo.setdefault(f["id"], {})
         if info.get("done") or info.get("seen") == f.get("modifiedTime"):
             continue
         raw = read(f["id"], f.get("mimeType") or "")
+        if _WA_FAILED.search(raw or "") and not re.search(r"(?im)^\W*TERKIRIM[\\_ ]+LORIUM\s*:", raw):
+            raw = _WA_FAILED.sub("", raw)
         if _DONE_MARK.search(raw or ""):
             info.update(done=True)
             continue
@@ -1694,6 +1698,10 @@ def general_round(state, now, groups=None, files=None, read=None, mark=None, sen
                 send(jid, text)
                 info["parts"] = info.get("parts", 0) + 1
         except Exception as e:  # noqa: BLE001 - tried again next minute, then written as failed
+            if getattr(e, "status", 0) == 503 or "not connected" in str(e):
+                # Lorium's number is unlinked: wait for it, however long; the gateway tells the owner.
+                logger.warning(f"[Approvals] {f.get('name')!r} waits: Lorium's WhatsApp is not connected")
+                break
             info["tries"] = info.get("tries", 0) + 1
             logger.warning(f"[Approvals] {f.get('name')!r} not sent ({info['tries']}): {type(e).__name__}: {str(e)[:150]}")
             if info["tries"] >= GENERAL_TRIES:
