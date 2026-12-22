@@ -794,6 +794,20 @@ patch("web_channel.py", "from channel.web.api.lrm_busy import LrmBusyHandler  # 
       "from channel.web.api.lrm_runs import LrmRunsHandler  # noqa: F401,E402\n")
 patch("web_channel.py", "    '/api/lrm/busy', 'LrmBusyHandler',\n",
       "    '/api/lrm/busy', 'LrmBusyHandler',\n    '/api/lrm/runs', 'LrmRunsHandler',\n")
+# Business and marketing skills (deploy/skills, wondelai/skills) are listed only for Lorium (agent/lrm_business_skills.py).
+patch("agent/skills/manager.py",
+      "    return SkillManager(custom_dir=str(custom_dir), config=config, selection=selection)\n",
+      "    _lrm_manager = SkillManager(custom_dir=str(custom_dir), config=config, selection=selection)\n"
+      "    from agent.lrm_business_skills import hidden_for as _lrm_hidden_for\n"
+      "    _lrm_manager._lrm_hidden = _lrm_hidden_for(identity.agent_id)\n"
+      "    if not _lrm_manager._lrm_hidden and _lrm_manager.selection is not None:\n"
+      "        from agent.lrm_business_skills import SKILLS as _lrm_business\n"
+      "        _lrm_manager.selection |= set(_lrm_business)\n"
+      "    return _lrm_manager\n", root=app)
+patch("agent/skills/manager.py",
+      "        if self.selection is not None and name not in self.selection:\n            return False\n",
+      "        if self.selection is not None and name not in self.selection:\n            return False\n"
+      "        if name in getattr(self, '_lrm_hidden', ()):\n            return False\n", root=app)
 # Daily memory notes are written in the language picked in the Vault page (agent/lrm_lang.py), never Chinese.
 patch("web_channel.py", "from channel.web.api.lrm_runs import LrmRunsHandler  # noqa: F401,E402\n",
       "from channel.web.api.lrm_runs import LrmRunsHandler  # noqa: F401,E402\n"
