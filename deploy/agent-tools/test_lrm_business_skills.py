@@ -14,7 +14,7 @@ for name, ok in [
     ("Lorium sees them", B.hidden_for("default") == frozenset() and B.hidden_for(None) == frozenset()),
     ("other agents do not", B.hidden_for("dd-gg", "Daily Dose GG") == B.SKILLS),
     ("CMO by name", B.hidden_for("a7", "CMO") == frozenset() and B.hidden_for("a8", "Agent Marketing HR Group") == frozenset()),
-    ("CMO by id", B.hidden_for("cmo", "") == frozenset()),
+    ("CMO by id", B.hidden_for("lrmcmo", "") == frozenset()),
     ("no partial word", B.hidden_for("a9", "Cmos sensor") == B.SKILLS),
 ]:
     print(("ok   " if ok else "FAIL ") + name)
