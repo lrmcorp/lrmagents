@@ -9,10 +9,13 @@ import lrm_business_skills as B  # noqa: E402
 here = Path(__file__).resolve().parent.parent / "skills"
 fails = []
 for name, ok in [
-    ("26 skills", len(B.SKILLS) == 26),
+    ("29 skills", len(B.SKILLS) == 29),
     ("all vendored with SKILL.md", all((here / s / "SKILL.md").is_file() for s in B.SKILLS)),
     ("Lorium sees them", B.hidden_for("default") == frozenset() and B.hidden_for(None) == frozenset()),
-    ("other agents do not", B.hidden_for("dd-gg") == B.SKILLS),
+    ("other agents do not", B.hidden_for("dd-gg", "Daily Dose GG") == B.SKILLS),
+    ("CMO by name", B.hidden_for("a7", "CMO") == frozenset() and B.hidden_for("a8", "Agent Marketing HR Group") == frozenset()),
+    ("CMO by id", B.hidden_for("cmo", "") == frozenset()),
+    ("no partial word", B.hidden_for("a9", "Cmos sensor") == B.SKILLS),
 ]:
     print(("ok   " if ok else "FAIL ") + name)
     if not ok:

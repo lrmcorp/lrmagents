@@ -25,5 +25,17 @@ except urllib.error.HTTPError as e:
 except Exception as e:
     print("failed:", e)
 PY' </dev/null
+echo "== agents with the business skills"
+sudo -n docker compose -f deploy/compose.yaml exec -T cowagent sh -c 'cd /app && PYTHONPATH=/app python - <<PY 2>&1 | grep -v "^\[" | tail -40
+from config import load_config
+load_config()
+from agent.registry import get_agent_registry
+from agent.lrm_business_skills import gets_skills
+from agent.skills.manager import build_skill_manager
+for p in get_agent_registry().list():
+    on = gets_skills(p.id, p.name)
+    n = len([e for e in build_skill_manager(agent_id=p.id).filter_skills() if e.skill.name == "hundred-million-offers"]) if on else 0
+    print(p.id, "|", p.name, "|", "skills" if on else "-", "| offers skill visible" if n else "")
+PY' </dev/null
 echo "== skill files read"
 sudo -n docker compose -f deploy/compose.yaml logs --no-color --since 20m cowagent 2>&1 | grep -E "hundred-million-offers|SKILL.md|value-equation" | cut -c1-300 | tail -15
