@@ -29,6 +29,7 @@ echo "== agents with the business skills"
 sudo -n docker compose -f deploy/compose.yaml exec -T cowagent sh -c 'cd /app && PYTHONPATH=/app python - <<PY 2>&1 | grep -v "^\[" | tail -40
 from config import load_config
 load_config()
+import agent.team  # noqa: F401  (adds the console-made agents to the registry, as in the app)
 from agent.registry import get_agent_registry
 from agent.lrm_business_skills import gets_skills
 from agent.skills.manager import build_skill_manager
@@ -37,5 +38,7 @@ for p in get_agent_registry().list():
     n = len([e for e in build_skill_manager(agent_id=p.id).filter_skills() if e.skill.name == "hundred-million-offers"]) if on else 0
     print(p.id, "|", p.name, "|", "skills" if on else "-", "| offers skill visible" if n else "")
 PY' </dev/null
+echo "== agent names on disk"
+sudo -n docker compose -f deploy/compose.yaml exec -T cowagent sh -c 'grep -rhoE "\"(id|name)\": *\"[^\"]{1,60}\"" /app/config.json /home/agent/cow/agents.json /home/agent/cow/agents/*/agent.json 2>/dev/null | sort -u | head -60; ls /home/agent/cow/agents 2>/dev/null' </dev/null
 echo "== skill files read"
 sudo -n docker compose -f deploy/compose.yaml logs --no-color --since 20m cowagent 2>&1 | grep -E "hundred-million-offers|SKILL.md|value-equation" | cut -c1-300 | tail -15
