@@ -87,7 +87,7 @@ class AskAgent(BaseTool):
         from agent.lrm_personal import ID, NAME
         model = getattr(self, "model", None)
         me = str(getattr(model, "agent_id", "") or "")
-        if not owner_session(str(getattr(model, "session_id", "") or ""))[0]:
+        if not owner_session(str(getattr(model, "session_id", "") or ""), group=True)[0]:
             return ToolResult.fail(REFUSAL)
         from agent.registry import get_agent_registry
         agents = get_agent_registry().list(include_disabled=False)

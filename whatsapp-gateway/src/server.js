@@ -261,7 +261,7 @@ async function route(req, res) {
   // For the teammates tool: only the owner's own chat may use the paid plans.
   if (url.pathname === '/whatsapp/internal/owner') {
     if (!internalCaller(req)) return send(res, 403, { error: 'internal endpoint' });
-    return send(res, 200, { owner: accounts.isOwnerChat(String(url.searchParams.get('agent') || ''), String(url.searchParams.get('chat') || '')) });
+    return send(res, 200, { owner: accounts.isOwnerChat(String(url.searchParams.get('agent') || ''), String(url.searchParams.get('chat') || ''), url.searchParams.get('group') === '1') });
   }
   // The link Lorium sends to the chosen person: public, but it only shows the locked
   // vault, and only once it has been sent.

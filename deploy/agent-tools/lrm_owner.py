@@ -21,8 +21,9 @@ REFUSAL = ("This uses the owner's personal accounts, so only the owner can use i
            "WhatsApp number's own chat (Message yourself).")
 
 
-def owner_session(session_id):
-    """(allowed, whatsapp target {agentId, chat} or None)."""
+def owner_session(session_id, group=False):
+    """(allowed, whatsapp target {agentId, chat} or None). With group, a WhatsApp group counts while the
+    owner wrote its latest message: only for asking other agents (ask_agent), as the whole group reads the answer."""
     session_id = str(session_id or "")
     if session_id.startswith("scheduler_"):
         allowed, target = _scheduled_owner(session_id)
@@ -47,7 +48,7 @@ def owner_session(session_id):
     try:
         from config import conf
         token = str(conf().get("external_api_token") or "")
-        request = urllib.request.Request(f"{GATEWAY_URL}/whatsapp/internal/owner?" + urllib.parse.urlencode({"agent": agent_id, "chat": chat}),
+        request = urllib.request.Request(f"{GATEWAY_URL}/whatsapp/internal/owner?" + urllib.parse.urlencode({"agent": agent_id, "chat": chat, **({"group": "1"} if group else {})}),
                                          headers={"Authorization": f"Bearer {token}"})
         with urllib.request.urlopen(request, timeout=10) as r:
             owner = json.loads(r.read()).get("owner") is True

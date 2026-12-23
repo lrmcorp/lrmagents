@@ -111,6 +111,7 @@ class Account {
     this.agentId = agentId;
     this.batches = new Map();
     this.lidPhone = new Map(); // LID chat -> phone number, to recognise the owner's numbers
+    this.groupLastSender = new Map(); // group -> { owner, at } of its latest incoming message
     this.dir = path.join(DATA_DIR, agentId);
     this.authDir = path.join(this.dir, 'auth');
     this.status = 'unlinked'; // unlinked | starting | qr | connected | reconnecting | logged_out
@@ -403,6 +404,10 @@ class Account {
       Promise.resolve().then(() => ownerHook(this.agentId)).catch((e) => log.warn({ err: e.message }, 'owner hook failed'));
     }
     const fromOwner = isSelfChat(msg.key, [sock.user?.id, sock.user?.lid]) || (!msg.key?.fromMe && this.isOwner(chat, sock));
+    // Who wrote last in a group: the owner's request there may use owner-only tools (isOwnerChat).
+    if (chat.endsWith('@g.us') && !msg.key?.fromMe && msg.message && !msg.batched && !msg.approvalChecked && !msg.hrChecked) {
+      this.groupLastSender.set(chat, { owner: this.groupRole(msg.key, sock) === 'owner', at: Date.now() });
+    }
     if (this.approvalQueueText(sock, msg, fromOwner)) {
       // Lorium's Approval Queue: the owner's OK / TOLAK / TANYA, decided by LRMagent's rules, never by the model.
       queueCall('owner_reply', { text: messageText(msg.message) })
@@ -726,11 +731,18 @@ export class Accounts {
     }));
   }
 
-  // Whether `chat` is the owner's: the linked number's own chat ("Message yourself") or an owner number.
-  isOwnerChat(agentId, chat) {
+  // The owner's chat. With `group`, also a group whose latest message (within 30 minutes) came from
+  // one of the owner's numbers: only for asking other agents, as everyone in the group reads the answer.
+  isOwnerChat(agentId, chat, group = false) {
     const account = this.byAgent.get(agentId);
-    return Boolean(account?.sock?.user) && account.isOwner(chat, account.sock);
+    if (!account?.sock?.user) return false;
+    if (group && String(chat).endsWith('@g.us')) {
+      const last = account.groupLastSender.get(chat);
+      return Boolean(last?.owner) && Date.now() - last.at < 30 * 60_000;
+    }
+    return account.isOwner(chat, account.sock);
   }
+
 
   get(agentId, create = false) {
     if (!SAFE_ID.test(agentId)) throw new Error('invalid agent id');

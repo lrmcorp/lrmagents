@@ -176,3 +176,18 @@ test('a Lorium group message from the owner is journaled with role owner, no num
   assert.deepEqual(mine.map((e) => e.role), ['owner', undefined]);
   assert.ok(!JSON.stringify(row).includes('6281111111111'));
 });
+
+test('isOwnerChat: a group counts as the owner\'s only while the owner wrote its latest message', async () => {
+  const sock = fakeSock();
+  const { accounts, account } = setup('default', sock, { ownerNumbers: ['64225802322'] });
+  const msg = (id, participant, participantAlt) => ({ key: { id, remoteJid: GROUP, participant, participantAlt, fromMe: false }, pushName: 'x', message: { conversation: 'cek shift Puput besok' } });
+  assert.equal(accounts.isOwnerChat('default', GROUP, true), false);
+  account.enqueue(sock, msg('g1', '55501@lid', '64225802322@s.whatsapp.net'));
+  assert.equal(accounts.isOwnerChat('default', GROUP, true), true);
+  assert.equal(accounts.isOwnerChat('default', GROUP), false);
+  account.enqueue(sock, msg('g2', '6289999999999@s.whatsapp.net'));
+  assert.equal(accounts.isOwnerChat('default', GROUP, true), false);
+  account.enqueue(sock, msg('g3', '55501@lid', '64225802322@s.whatsapp.net'));
+  account.groupLastSender.get(GROUP).at -= 31 * 60_000;
+  assert.equal(accounts.isOwnerChat('default', GROUP, true), false);
+});
