@@ -22,7 +22,7 @@ for volume in "${VOLUMES[@]}"; do
   fi
   out="$DEST/$volume-$STAMP.tar.gz"
   # Read-only mount; the archive streams out so the helper never writes to the host as root.
-  if sudo -n docker run --rm -v "$volume":/v:ro alpine:3.20 tar -C /v -czf - . > "$out.part" && mv "$out.part" "$out"; then
+  if sudo -n docker run --rm -v "$volume":/v:ro alpine:3.20@sha256:d9e853e87e55526f6b2917df91a2115c36dd7c696a35be12163d44e6e2a4b6bc tar -C /v -czf - . > "$out.part" && mv "$out.part" "$out"; then
     echo "$(date -u +%FT%TZ) saved $out ($(du -h "$out" | cut -f1))"
   else
     echo "$(date -u +%FT%TZ) FAILED $volume"

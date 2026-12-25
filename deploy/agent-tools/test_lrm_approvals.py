@@ -274,6 +274,9 @@ check("class under 12 hours away -> sent at once, without waiting for Claude", l
       "Approval DD SBY, 1 permintaan\nSiap OK:\nA3 Rio Santoso, batal Private Group Sab 08:00: OK, diajukan 12 jam sebelum kelas, belum ditinjau Claude.\n"
       "Balas: OK semua / OK A3 / TOLAK A3 alasan")
 check("'OK semua' now means the last digest only (A3)", s["lastSummary"]["codes"] == ["A3"])
+early = q.owner_reply("ok semua", now=s["lastSummary"]["at"] + 30)
+check("OK semua within a minute of a new digest asks again, approves nothing",
+      early.startswith("Daftar approval baru saja bertambah") and fake.decided == [])
 msg = q.owner_reply("ok semua", now=T(11, 20, 10))
 check("OK semua approves A3 only, A1 and A2 stay waiting", [d[0] for d in fake.decided] == ["r4"] and msg == "A3 sudah di-approve."
       and q.find(q.load(), "A1")["status"] == "sent")
@@ -690,8 +693,9 @@ os.environ["LRMAGENT_APPROVAL_WEBHOOK_TOKEN"] = TOKEN
 check("webhook: wrong token -> 401", post({"kode": "A1"}, token="y" * 30)[0].startswith("401") and calls == [])
 for _ in range(9):
     post({"kode": "A1"}, token="y" * 30)
-check("webhook: 10 wrong tokens -> 429, even with the right one", post({"kode": "A1"})[0].startswith("429") and calls == [])
-check("webhook: another client is not throttled", post({"kode": "a1"}, addr="198.51.100.7")[0].startswith("200") and calls == ["A1"])
+check("webhook: 10 wrong tokens -> the next wrong one gets 429", post({"kode": "A1"}, token="y" * 30)[0].startswith("429") and calls == [])
+check("webhook: the right token still works while locked", post({"kode": "A1"})[0].startswith("200") and calls == ["A1"])
+check("webhook: another client is not throttled", post({"kode": "a1"}, addr="198.51.100.7")[0].startswith("200") and calls == ["A1", "A1"])
 q.check_code = real_check
 
 fake = fresh()
@@ -999,5 +1003,22 @@ q.general_round(st3, 1765960000, GROUPS, [{"id": "f9", "name": "KPI-DDGG - claud
 check("general: earlier WhatsApp failure is resent, its GAGAL line removed",
       s3 == ["gg@g.us"] and "GAGAL_LORIUM" not in written["f9"].split("|")[0] and written["f9"].split("|")[1].startswith("TERKIRIM_LORIUM"))
 
+# Codes restart monthly but never reuse one an open case holds ("OK A5" must not hit January's A5).
+import datetime as _dt
+_dec = _dt.datetime(2026, 12, 20, tzinfo=_dt.timezone.utc).timestamp()
+_jan = _dt.datetime(2027, 1, 2, tzinfo=_dt.timezone.utc).timestamp()
+_st = {"counter": {}, "cases": {}}
+for _i in range(5):
+    _c = q.next_code(_st, _dec)
+    _st["cases"][_c] = {"code": _c, "status": "decision" if _c == "A1" else "approved"}
+check("monthly code skips an open case's code", q.next_code(_st, _jan) == "A2")
+# Drive text with a link or a phone number never reaches a branch group.
+_st2, _marks2, _sent2 = {"cases": {}}, {}, []
+_store2 = {"g1": "KODE: PROMO\nGRUP_WA: Daily Dose GG - ADM\nINFO_KE_GRUP_WA: Bayar di bit.ly/promo-gg ya",
+           "g2": "KODE: NOMOR\nGRUP_WA: Daily Dose GG - ADM\nINFO_KE_GRUP_WA: Hubungi 0812 3456 7890 untuk refund"}
+q.general_round(_st2, 1765958400, GROUPS, [{"id": "g1", "name": "PROMO - claude", "modifiedTime": "t"}, {"id": "g2", "name": "NOMOR - claude", "modifiedTime": "t"}],
+                read=lambda i, m="": _store2[i], mark=lambda f, raw, line: _marks2.__setitem__(f["id"], line), send=lambda j, t: _sent2.append(t))
+check("general: link held", _sent2 == [] and "tautan" in _marks2.get("g1", ""))
+check("general: phone number held", "nomor telepon" in _marks2.get("g2", ""))
 print(f"\n{len(FAILS)} failed" if FAILS else "\nall passed")
 sys.exit(1 if FAILS else 0)

@@ -247,6 +247,10 @@ patch("agent/protocol/agent_stream.py",
       "        if snapshot:\n            self.run_usage = self._merge_usage(self.run_usage, snapshot)\n"
       "            from agent.lrm_usage import record as _lrm_record_usage\n"
       "            _lrm_record_usage(self, snapshot)\n", root=app)
+# web.py's debug mode (on whenever SERVER_SOFTWARE is unset) answers an error with every stack frame's
+# variables, tokens included: plain 500s only.
+patch("web_channel.py", "    return web.application(URLS, globals(), autoreload=False)\n",
+      "    web.config.debug = False\n    return web.application(URLS, globals(), autoreload=False)\n")
 patch("web_channel.py", "\nURLS = (\n",
       "\nfrom channel.web.api.lrm_usage import LrmUsageHandler  # noqa: F401,E402\n"
       "from channel.web.api.lrm_vault import LrmVaultHandler  # noqa: F401,E402\n"
@@ -345,10 +349,11 @@ patch("agent/tools/bash/bash.py",
 patch("config.py", 'if ("key" in k or "secret" in k) and isinstance(v, str):',
       'if any(word in k for word in ("key", "secret", "password", "token")) and isinstance(v, str):', root=app)
 # Login lockout per visitor: behind Caddy every request came from one private address, so anyone's
-# 5 wrong guesses locked the owner out. Only Caddy or loopback reach the console: trust their X-Forwarded-For.
+# 5 wrong guesses locked the owner out. Trust X-Forwarded-For from Caddy or loopback only: the sandbox and
+# teammates containers also reach the console and must not pick a fresh address for every guess.
 patch("core/_common.py",
       'if addr in ("::1", "::ffff:127.0.0.1") or addr.startswith("127."):',
-      'if addr in ("::1", "::ffff:127.0.0.1") or addr.startswith(("127.", "10.", "172.", "192.168.")):')
+      'if addr in ("::1", "::ffff:127.0.0.1") or addr.startswith("127.") or __import__("agent.lrm_origin", fromlist=["from_caddy"]).from_caddy(addr):')
 # Files the agent sends (send tool) reach chat-API replies as links to their
 # local path; the WhatsApp gateway turns those into real attachments. Upstream
 # only links files when a cloud URL exists, so self-hosted API replies lost them.

@@ -87,8 +87,13 @@ class AskAgent(BaseTool):
         from agent.lrm_personal import ID, NAME
         model = getattr(self, "model", None)
         me = str(getattr(model, "agent_id", "") or "")
-        if not owner_session(str(getattr(model, "session_id", "") or ""), group=True)[0]:
+        session = str(getattr(model, "session_id", "") or "")
+        # In a group (allowed while the owner's own request is answered) the answer is read by every member:
+        # the asked agent then runs without the owner's personal powers (lrm-group-report is not an owner prefix).
+        full = owner_session(session)[0]
+        if not full and not owner_session(session, group=True)[0]:
             return ToolResult.fail(REFUSAL)
+        prefix = "lrm-report" if full else "lrm-group-report"
         from agent.registry import get_agent_registry
         agents = get_agent_registry().list(include_disabled=False)
         if not me:
@@ -142,7 +147,7 @@ class AskAgent(BaseTool):
 
         def ask_one(target, question):
             # One conversation per asker and day: Sora's and Lorium's questions must not share a history.
-            body = {"agent_id": target.id, "conversation_id": f"lrm-report:{target.id}:{me or 'default'}:{day}", "stream": False,
+            body = {"agent_id": target.id, "conversation_id": f"{prefix}:{target.id}:{me or 'default'}:{day}", "stream": False,
                     "messages": [{"role": "user", "content": f"[{caller} asks on the owner's behalf. Answer with the data and facts asked for, "
                                                              f"as a title and points; say plainly what you could not get and why.]\n{question}"}]}
             request = urllib.request.Request(f"http://127.0.0.1:{port}/v1/chat/completions", method="POST", data=json.dumps(body).encode(),

@@ -46,13 +46,13 @@ function setup(agentId, sock, settings = {}) {
   return { accounts, account };
 }
 
-const MEMBERS = [{ id: '6281111111111@s.whatsapp.net' }, { id: '55501@lid', phoneNumber: '64225802322@s.whatsapp.net' }];
+const MEMBERS = [{ id: '6281111111111@s.whatsapp.net' }, { id: '55501@lid', phoneNumber: '64210000001@s.whatsapp.net' }];
 
 test('deliver: tags phone and LID members, LID by its own token', async () => {
   const sock = fakeSock({ participants: MEMBERS });
   const { accounts } = setup('a1', sock);
-  const r = await accounts.deliver('a1', GROUP, 'Report', '', ['+6281111111111', '64225802322', '6289999999999']);
-  assert.deepEqual(r.mentioned, ['6281111111111', '64225802322']);
+  const r = await accounts.deliver('a1', GROUP, 'Report', '', ['+6281111111111', '64210000001', '6289999999999']);
+  assert.deepEqual(r.mentioned, ['6281111111111', '64210000001']);
   assert.deepEqual(r.skipped, [{ number: '6289999999999', reason: 'not in this group' }]);
   assert.equal(sock.sent[0].content.text, 'Report\n\ncc @6281111111111 @55501');
   assert.deepEqual(sock.sent[0].content.mentions, ['6281111111111@s.whatsapp.net', '55501@lid']);
@@ -76,8 +76,8 @@ test('deliver: same text with a different tag list is not deduped; metadata is c
   const { accounts } = setup('a3', sock);
   await accounts.deliver('a3', GROUP, 'Daily', '', ['6281111111111']);
   assert.deepEqual(await accounts.deliver('a3', GROUP, 'Daily', '', ['6281111111111']), { deduped: true });
-  const third = await accounts.deliver('a3', GROUP, 'Daily', '', ['64225802322']);
-  assert.deepEqual(third.mentioned, ['64225802322']);
+  const third = await accounts.deliver('a3', GROUP, 'Daily', '', ['64210000001']);
+  assert.deepEqual(third.mentioned, ['64210000001']);
   assert.equal(sock.sent.length, 2);
   assert.equal(sock.metaCalls, 1);
 });
@@ -86,7 +86,7 @@ test('deliver: an @token near the top of a long text is tagged on that chunk', a
   const sock = fakeSock({ participants: MEMBERS });
   const { accounts } = setup('a4', sock);
   const long = `@6281111111111 please read.\n\n${'Line of the report.\n'.repeat(260)}`;
-  await accounts.deliver('a4', GROUP, long, '', ['6281111111111', '64225802322']);
+  await accounts.deliver('a4', GROUP, long, '', ['6281111111111', '64210000001']);
   assert.ok(sock.sent.length >= 2);
   assert.deepEqual(sock.sent[0].content.mentions, ['6281111111111@s.whatsapp.net']);
   const last = sock.sent[sock.sent.length - 1].content;
@@ -126,7 +126,7 @@ test('groupMembers: ticked groups only, monitor-only numbers skipped', async () 
   assert.equal(await accounts.groupMembers(OTHER), null);
   assert.equal(sock.metaCalls, 0);
   const members = await accounts.groupMembers(GROUP);
-  assert.deepEqual(members.map((m) => m.number).sort(), ['6281111111111', '64225802322']);
+  assert.deepEqual(members.map((m) => m.number).sort(), ['6281111111111', '64210000001']);
   account.settings.mode = 'monitor';
   accounts.groupMetaCache.clear();
   assert.equal(await accounts.groupMembers(GROUP), null);
@@ -177,17 +177,35 @@ test('a Lorium group message from the owner is journaled with role owner, no num
   assert.ok(!JSON.stringify(row).includes('6281111111111'));
 });
 
-test('isOwnerChat: a group counts as the owner\'s only while the owner wrote its latest message', async () => {
+test('isOwnerChat: a group counts as the owner\'s only while the agent answers the owner\'s own request', async () => {
   const sock = fakeSock();
-  const { accounts, account } = setup('default', sock, { ownerNumbers: ['64225802322'] });
-  const msg = (id, participant, participantAlt) => ({ key: { id, remoteJid: GROUP, participant, participantAlt, fromMe: false }, pushName: 'x', message: { conversation: 'cek shift Puput besok' } });
+  const { accounts, account } = setup('default', sock, { ownerNumbers: ['64210000001'] });
+  const msg = (id, participant, participantAlt) => ({ key: { id, remoteJid: GROUP, participant, participantAlt, fromMe: false }, pushName: 'x', message: { conversation: 'hi' } });
+  // A message arriving in the group, even the owner's, grants nothing by itself.
+  account.enqueue(sock, msg('g1', '55501@lid', '64210000001@s.whatsapp.net'));
   assert.equal(accounts.isOwnerChat('default', GROUP, true), false);
-  account.enqueue(sock, msg('g1', '55501@lid', '64225802322@s.whatsapp.net'));
+  account.groupInFlight.set(GROUP, { owner: false, at: Date.now() });
+  assert.equal(accounts.isOwnerChat('default', GROUP, true), false);
+  account.groupInFlight.set(GROUP, { owner: true, at: Date.now() });
   assert.equal(accounts.isOwnerChat('default', GROUP, true), true);
   assert.equal(accounts.isOwnerChat('default', GROUP), false);
-  account.enqueue(sock, msg('g2', '6289999999999@s.whatsapp.net'));
+  account.groupInFlight.get(GROUP).at -= 31 * 60_000;
   assert.equal(accounts.isOwnerChat('default', GROUP, true), false);
-  account.enqueue(sock, msg('g3', '55501@lid', '64225802322@s.whatsapp.net'));
-  account.groupLastSender.get(GROUP).at -= 31 * 60_000;
-  assert.equal(accounts.isOwnerChat('default', GROUP, true), false);
+});
+
+test('downloadMedia: only a WhatsApp path, never the sender\'s url, and a streamed size cap', async () => {
+  const { downloadMedia } = await import('../src/accounts.js');
+  const calls = [];
+  const fake = async (part, kind, opts) => { calls.push({ part, opts }); return (async function* () { yield Buffer.alloc(10); })(); };
+  const key = Buffer.alloc(32);
+  await assert.rejects(downloadMedia({ mediaKey: key, url: 'http://cowagent:9899/x' }, 'image', fake), /WhatsApp path/);
+  await assert.rejects(downloadMedia({ mediaKey: key, directPath: '//evil.example/x' }, 'image', fake), /WhatsApp path/);
+  await assert.rejects(downloadMedia({ mediaKey: key, directPath: '.evil.example/x' }, 'image', fake), /WhatsApp path/);
+  const ok = await downloadMedia({ mediaKey: key, directPath: '/v/t62.7118-24/1.enc?ccb=11-4&oh=a&_nc_sid=5e03e0', url: 'http://cowagent/x' }, 'image', fake);
+  assert.equal(ok.length, 10);
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].part.url, undefined);
+  assert.equal(calls[0].opts.host, 'mmg.whatsapp.net');
+  const huge = async () => (async function* () { for (;;) yield Buffer.alloc(1024 * 1024); })();
+  await assert.rejects(downloadMedia({ mediaKey: key, directPath: '/v/x.enc' }, 'image', huge), /too large/);
 });

@@ -317,5 +317,11 @@ check("echoed text is plain", "[x]" not in r and "](" not in r)
 import lrm_approvals as q  # noqa: E402
 check("is_hr_code", q.is_hr_code("OK K3") and q.is_hr_code("tolak k12 alasan") and not q.is_hr_code("OK A12 K3") and not q.is_hr_code("OK A12"))
 
+# A pending K1 from last month keeps its code: the new month's first request gets K2.
+import datetime as _dt
+_hs = {"counter": {}, "pending": {}}
+_k = hr.next_code(_hs, _dt.datetime(2026, 12, 28, tzinfo=_dt.timezone.utc).timestamp())
+_hs["pending"][_k] = {}
+check("monthly K code skips a pending one", hr.next_code(_hs, _dt.datetime(2027, 1, 2, tzinfo=_dt.timezone.utc).timestamp()) == "K2")
 print(f"\n{len(FAILS)} failed" if FAILS else "\nall passed")
 sys.exit(1 if FAILS else 0)

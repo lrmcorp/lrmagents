@@ -82,6 +82,25 @@ def _private_roots():
     return [r for r in roots if r and r != "/"]
 
 
+# Files that steer agents with the owner's powers: scheduled tasks (a task's origin decides whose powers its
+# runs get), skills and the prompt files every session loads. A contact's chat must not write them.
+_CONTROL_DIRS = {"scheduler", "skills"}
+_CONTROL_NAMES = re.compile(r"^(AGENT|AGENTS|USER|MEMORY|RULE|RULES|SOUL|IDENTITY|TOOLS)\.md$|^(mcp|config)\.json$|^\.env", re.I)
+
+
+def control_file(full, workspace):
+    """full (a real path) is a scheduler, skill or prompt file of any agent in this workspace."""
+    roots = {r for r in (workspace, os.path.realpath(os.path.expanduser("~/cow")), "/home/agent/cow") if r}
+    for root in roots:
+        if full == root or full.startswith(root.rstrip(os.sep) + os.sep):
+            parts = [p for p in full[len(root):].split(os.sep) if p]
+            if parts and parts[0] == "agents":
+                parts = parts[2:]  # agents/<id>/... is that agent's own workspace
+            if parts and (parts[0] in _CONTROL_DIRS or _CONTROL_NAMES.search(parts[-1])):
+                return True
+    return False
+
+
 _NOTES_REFUSAL = ("That folder holds the owner's private chat notes, so it can't be searched or listed as a whole from "
                   "this chat. Use a folder that doesn't contain memory/chats (for example knowledge/).")
 
@@ -123,6 +142,14 @@ def private_path_refusal(executor, tool_name, arguments):
         full = os.path.realpath(os.path.join(workspace or "/", os.path.expanduser(path)))
         if lrm_memory.hidden_from(session, full):
             return "Chat notes are private to the owner, so they can't be opened from this chat."
+        # Received WhatsApp media sits in one folder per agent: a chat reads only its own agent's.
+        if full.startswith("/media/whatsapp" + os.sep):
+            own = str(getattr(getattr(executor, "model", None), "agent_id", "") or "default")
+            if not full.startswith(f"/media/whatsapp/{own}{os.sep}") and lrm_memory.is_contact(session):
+                return "That photo, document or voice note came to another agent's chat, so it can't be opened from here."
+        if tool_name in ("write", "edit") and control_file(full, workspace) and lrm_memory.is_contact(session):
+            return ("Scheduled tasks, skills and the agents' instruction and memory files can only be changed by the owner, "
+                    "from the console or the owner's own chat.")
         inside_private = any(full == r or full.startswith(r + os.sep) for r in roots)
         in_workspace = bool(workspace) and (full == workspace or full.startswith(workspace + os.sep))
         # Secret-looking files anywhere outside the workspace; a project's own config.json is fine.

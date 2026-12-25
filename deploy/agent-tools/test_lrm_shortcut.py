@@ -104,13 +104,13 @@ check("right token", call("GET", "brief")[0], 200)
 check("wrong token -> 401", call("GET", "brief", token="x" * 32, ip="198.51.100.1"), (401, {"error": "wrong token"}))
 check("missing token -> 401", call("GET", "brief", token=None, ip="198.51.100.2")[0], 401)
 
-# Throttle: the 11th try from one client within 10 minutes is refused, even with the right token.
+# Throttle: the 11th wrong try from one client within 10 minutes is refused; the right token still works.
 api._failures.clear()
 codes = [call("GET", "brief", token="bad" * 10, ip="192.0.2.9")[0] for _ in range(10)]
 check("10 failures all 401", set(codes), {401})
 check("then 429", call("GET", "brief", token="bad" * 10, ip="192.0.2.9")[0], 429)
-check("429 with the right token too", call("GET", "brief", ip="192.0.2.9")[0], 429)
 check("retry-after set", "Retry-After" in _HEADERS, True)
+check("the right token still works while locked", call("GET", "brief", ip="192.0.2.9")[0], 200)
 check("other client unaffected", call("GET", "brief", ip="192.0.2.10")[0], 200)
 api._failures["192.0.2.9"] = [t - api.WINDOW for t in api._failures["192.0.2.9"]]
 check("window over -> allowed", call("GET", "brief", ip="192.0.2.9")[0], 200)

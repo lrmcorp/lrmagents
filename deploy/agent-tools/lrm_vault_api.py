@@ -395,6 +395,12 @@ class LrmVaultHandler:
             agent_id = body.get("agent_id") or web.input(agent_id="").agent_id
             vault = Vault(agent_id)
             op = body.get("op")
+            # Only the owner's own browser changes the vault: an agent in this container can log in with the
+            # console password, but its requests don't come through Caddy from outside.
+            from agent.lrm_origin import owner_browser
+            if op != "prefs" and not owner_browser(web.ctx.env):
+                web.ctx.status = "403 Forbidden"
+                return _fail("Vault changes are made from the owner's browser only.")
             if op == "git_config":
                 return _ok(**git_request("config", body.get("repo", "")))
             if op == "git_sync":

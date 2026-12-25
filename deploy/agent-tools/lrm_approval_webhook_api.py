@@ -54,6 +54,10 @@ def _authorize():
     expected = _expected_token()
     if not expected:
         return _json("404 Not Found", {"error": "not found"})
+    # The right token always works: a stranger's wrong guesses must not lock the owner out.
+    offered = (web.ctx.env.get("HTTP_X_LRM_TOKEN") or "").strip()
+    if offered and hmac.compare_digest(offered.encode("utf-8", "surrogateescape"), expected.encode("utf-8", "surrogateescape")):
+        return None
     client = _client()
     now = time.time()
     with _lock:
@@ -65,9 +69,6 @@ def _authorize():
     if len(stamps) >= MAX_FAILURES:
         web.header("Retry-After", str(max(1, int(WINDOW - (now - stamps[-MAX_FAILURES])))))
         return _json("429 Too Many Requests", {"error": "too many wrong tokens; try again later"})
-    offered = (web.ctx.env.get("HTTP_X_LRM_TOKEN") or "").strip()
-    if offered and hmac.compare_digest(offered.encode(), expected.encode()):
-        return None
     with _lock:
         if len(_failures) > 5000:
             for key in [k for k, v in _failures.items() if not v or now - v[-1] >= WINDOW]:

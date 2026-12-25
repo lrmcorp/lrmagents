@@ -199,12 +199,12 @@ test('mentions: cc line, PN and LID membership, skip non-members', () => {
   const wanted = [
     { number: '+6281111111111', jids: ['6281111111111@s.whatsapp.net'] },           // phone member
     { number: '6282222222222', jids: ['6282222222222@s.whatsapp.net', '99@lid'] },  // phone member (lid candidate ignored)
-    { number: '+64225802322', jids: ['64225802322@s.whatsapp.net', '55501@lid'] },  // matches via LID
+    { number: '+64210000001', jids: ['64210000001@s.whatsapp.net', '55501@lid'] },  // matches via LID
     { number: '6288888888888', jids: ['6288888888888@s.whatsapp.net'] },            // not a member
   ];
   const r = buildMentionPayload('Laporan harian.', wanted, members);
   assert.deepEqual(r.mentions, ['6281111111111@s.whatsapp.net', '6282222222222@s.whatsapp.net', '55501@lid']);
-  assert.deepEqual(r.mentioned, ['6281111111111', '6282222222222', '64225802322']);
+  assert.deepEqual(r.mentioned, ['6281111111111', '6282222222222', '64210000001']);
   assert.deepEqual(r.skipped, [{ number: '6288888888888', reason: 'not in this group' }]);
   // A LID member is tagged by its LID user part; WhatsApp ignores @<phone> for it.
   assert.match(r.text, /Laporan harian\.\n\ncc @6281111111111 @6282222222222 @55501$/);
@@ -238,12 +238,12 @@ test('mentions: capped at MAX_MENTIONS, duplicates collapsed', () => {
 
 test('mentions: an existing LID token counts, the phone token does not', () => {
   const members = ['55501@lid'];
-  const wanted = [{ number: '64225802322', jids: ['64225802322@s.whatsapp.net', '55501@lid'] }];
+  const wanted = [{ number: '64210000001', jids: ['64210000001@s.whatsapp.net', '55501@lid'] }];
   const has = buildMentionPayload('Hi @55501 see below', wanted, members);
   assert.equal(has.text, 'Hi @55501 see below');
   assert.deepEqual(has.mentions, ['55501@lid']);
-  const phoneOnly = buildMentionPayload('Hi @64225802322', wanted, members);
-  assert.equal(phoneOnly.text, 'Hi @64225802322\n\ncc @55501');
+  const phoneOnly = buildMentionPayload('Hi @64210000001', wanted, members);
+  assert.equal(phoneOnly.text, 'Hi @64210000001\n\ncc @55501');
 });
 
 test('mentionsIn: only the JIDs whose token is in this text', () => {
@@ -271,4 +271,14 @@ test('a reply to Lorium\'s Approval Queue message carries its code', () => {
   assert.equal(quotedApprovalCode(reply('6281234@s.whatsapp.net', 'A5: dari admin lain'), ME), '');
   assert.equal(quotedApprovalCode(reply('6280000000001@s.whatsapp.net', 'Laporan harian A5'), ME), '');
   assert.equal(quotedApprovalCode({ conversation: 'A5: tanpa balasan' }, ME), '');
+});
+
+test('privateFile: secrets, memory, chat notes and tasks are never attachments', async () => {
+  const { privateFile } = await import('../src/policy.js');
+  const roots = ['/home/agent/cow/'];
+  for (const p of ['/home/agent/cow/.env', '/home/agent/cow/MEMORY.md', '/home/agent/cow/memory/chats/x.md',
+    '/home/agent/cow/agents/dd-gg/memory/2026-12-01.md', '/home/agent/cow/scheduler/tasks.json', '/home/agent/cow/config.json',
+    '/home/agent/cow/agents/lf/.git/config', '/home/agent/cow/tmp/creds.pem', '/etc/passwd']) assert.equal(privateFile(p, roots), true, p);
+  for (const p of ['/home/agent/cow/tmp/laporan.pdf', '/home/agent/cow/agents/dd-gg/output/rekap.xlsx', '/home/agent/cow/knowledge/menu.png'])
+    assert.equal(privateFile(p, roots), false, p);
 });

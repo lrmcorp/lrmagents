@@ -362,7 +362,10 @@ def next_code(state, now):
     month = wib(now).strftime("%Y-%m")
     if state["counter"].get("month") != month:
         state["counter"] = {"month": month, "n": 0}
+    # Codes restart every month: never reuse one still pending, or "OK K1" would create the wrong account.
     state["counter"]["n"] += 1
+    while f"K{state['counter']['n']}" in state.get("pending", {}):
+        state["counter"]["n"] += 1
     return f"K{state['counter']['n']}"
 
 

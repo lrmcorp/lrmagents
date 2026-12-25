@@ -52,7 +52,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         given = self.headers.get("Authorization", "").replace("Bearer ", "", 1)
-        if not TOKEN or not hmac.compare_digest(given, TOKEN):
+        if not TOKEN or not hmac.compare_digest(str(given).encode("utf-8", "surrogateescape"), TOKEN.encode("utf-8", "surrogateescape")):
             return self._send(403, {"error": "forbidden"})
         if self.path != "/exec":
             return self._send(404, {"error": "not found"})

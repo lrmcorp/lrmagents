@@ -2,3 +2,6 @@
 deploy/brand/editor/node_modules
 **/node_modules
 .git
+# Secrets the VPS keeps next to the compose file: never part of an image.
+.env*
+recover.log

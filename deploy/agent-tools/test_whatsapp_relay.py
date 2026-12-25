@@ -130,11 +130,11 @@ check("dot before @ not tagged", wr._mentions_for(act, "x.@6281234567890"), [])
 check("local 0 number not tagged", wr._mentions_for(act, "hubungi @081234567890"), [])
 check("off by default", wr._mentions_for({}, "@6281234567890"), [])
 
-# (d) the *LAPORAN rule for scheduled AI reports (owner +64225802322, one designated contact).
+# (d) the *LAPORAN rule for scheduled AI reports (owner +64210000001, one designated contact).
 ANSWER.clear()
-STATUS.update({"accounts": [{"agent": "default", "status": "linked", "phone": "6281000", "ownerNumbers": ["64225802322"]}],
+STATUS.update({"accounts": [{"agent": "default", "status": "linked", "phone": "6281000", "ownerNumbers": ["64210000001"]}],
                "designated": [{"name": "Reyner", "phone": "628111"}]})
-OWN, REY = P + "64225802322@s.whatsapp.net", P + "628111@s.whatsapp.net"
+OWN, REY = P + "64210000001@s.whatsapp.net", P + "628111@s.whatsapp.net"
 AI = {"type": "agent_task", "receiver": REY, "receivers": [OWN]}
 good = types.SimpleNamespace(content="  *LAPORAN HARIAN*\nOmzet naik")
 bad = types.SimpleNamespace(content="Error: tool returned 500")
@@ -151,7 +151,7 @@ ch = run(wr.relay_for(REY), {"type": "agent_task", "receiver": REY}, good)
 check("valid report -> recipient", [c for c, _ in SENT], ["628111@s.whatsapp.net"])
 check("valid report, owner not warned", OWNER, [])
 ch = run(None, AI, good)
-check("valid report fan-out -> both", sorted(c for c, _ in SENT), ["628111@s.whatsapp.net", "64225802322@s.whatsapp.net"])
+check("valid report fan-out -> both", sorted(c for c, _ in SENT), ["628111@s.whatsapp.net", "64210000001@s.whatsapp.net"])
 ch = run(None, AI, bad)
 check("missing prefix fan-out -> nobody", SENT, [])
 held = alert.load()["items"]["relay:prefix:default"]
@@ -163,7 +163,7 @@ check("missing prefix single -> nobody", (SENT, len(OWNER), alert.load()["items"
 ch = run(wr.relay_for(REY), {"type": "agent_task", "receiver": REY}, good)
 check("a report delivered again -> resolved", bool(alert.load()["items"]["relay:prefix:default"]["resolved"]), True)
 ch = run(wr.relay_for(OWN), {"type": "agent_task", "receiver": OWN}, bad)
-check("owner-only task unaffected", ([c for c, _ in SENT], OWNER, ch.delivery_note), (["64225802322@s.whatsapp.net"], [], ""))
+check("owner-only task unaffected", ([c for c, _ in SENT], OWNER, ch.delivery_note), (["64210000001@s.whatsapp.net"], [], ""))
 ch = run(wr.relay_for(REY), {"type": "send_message", "receiver": REY}, types.SimpleNamespace(content="Ingat rapat jam 3"))
 check("reminder unaffected", ([c for c, _ in SENT], OWNER), (["628111@s.whatsapp.net"], []))
 ch = run(None, {"type": "send_message", "receiver": REY, "receivers": [OWN]}, types.SimpleNamespace(content="Ingat rapat"))

@@ -50,6 +50,14 @@ def _is(peer, host):
     return bool(re.match(rf"^(?:[\w.-]*[-_])?{re.escape(host)}(?:[-_]\d+)?(?:\.|$)", hit[1]))
 
 
+def from_caddy(peer):
+    """peer is the Caddy container (the only proxy whose X-Forwarded-For the console believes)."""
+    try:
+        return bool(peer) and _is(peer, os.environ.get("CADDY_HOST", "caddy"))
+    except Exception:
+        return False
+
+
 def _public(ip):
     try:
         a = ipaddress.ip_address(ip)

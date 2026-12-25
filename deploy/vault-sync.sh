@@ -49,7 +49,7 @@ trap 'finish FAIL "unexpected error at line $LINENO (see ~/vault-sync/sync.log)"
 fingerprint() { (cd "$1" && find . -type f -print0 | sort -z | xargs -0 -r sha256sum) | sha256sum | cut -d' ' -f1; }
 
 export_live() {
-  sudo -n docker run --rm -v "$VOLUME":/v:ro alpine:3.20 sh -c '
+  sudo -n docker run --rm -v "$VOLUME":/v:ro alpine:3.20@sha256:d9e853e87e55526f6b2917df91a2115c36dd7c696a35be12163d44e6e2a4b6bc sh -c '
     cd /v; set --
     for d in knowledge agents/*/knowledge; do [ -d "$d" ] && [ ! -L "$d" ] && set -- "$@" "$d"; done
     [ $# -gt 0 ] && tar -cf - "$@" || tar -cf - -T /dev/null' | tar -x -C "$1"
@@ -59,7 +59,7 @@ export_live() {
 roots() { (cd "$1" && for d in knowledge agents/*/knowledge; do [[ -d "$d" ]] && echo "$d"; done; true); }
 
 import_tree() {
-  (cd "$1" && tar -cf - $(roots "$1")) | sudo -n docker run -i --rm -v "$VOLUME":/v alpine:3.20 sh -c '
+  (cd "$1" && tar -cf - $(roots "$1")) | sudo -n docker run -i --rm -v "$VOLUME":/v alpine:3.20@sha256:d9e853e87e55526f6b2917df91a2115c36dd7c696a35be12163d44e6e2a4b6bc sh -c '
     set -e; tmp=$(mktemp -d); tar -x -C "$tmp"; cd /v; owner=$(stat -c %u:%g /v)
     for d in $(cd "$tmp" && ls -d knowledge agents/*/knowledge 2>/dev/null); do
       [ -d "$tmp/$d" ] || continue
@@ -126,6 +126,8 @@ while IFS= read -r root; do
   cp -a "$live/$root" "$root"
 done < <(roots "$live")
 live_roots="$(roots "$live")"
+# The agents can plant symlinks in their notes: never commit them or write through them below.
+[[ -z "$live_roots" ]] || find $live_roots -type l -delete
 [[ -z "$live_roots" ]] || git add -A -- $live_roots
 git diff --cached --quiet || git commit -qm "Agents' changes, $(date -u '+%Y-%m-%d %H:%M') UTC"
 agents_commit="$(git rev-parse -q --verify HEAD || true)"
@@ -140,8 +142,9 @@ if [[ -n "$remote" && -n "$agents_commit" ]]; then
     if git cat-file -e "HEAD:$f" 2>/dev/null && git cat-file -e "origin/main:$f" 2>/dev/null \
        && [[ "$(git rev-parse "HEAD:$f")" != "$(git rev-parse "origin/main:$f")" ]]; then
       if [[ "$f" == *.* ]]; then copy="${f%.*} (agent copy $(date -u +%F)).${f##*.}"; else copy="$f (agent copy $(date -u +%F))"; fi
+      rm -f -- "$copy" "$f"
       git show "HEAD:$f" > "$copy"
-      if git cat-file -e "$agents_base:$f" 2>/dev/null; then git show "$agents_base:$f" > "$f"; else rm -f "$f"; fi
+      if git cat-file -e "$agents_base:$f" 2>/dev/null; then git show "$agents_base:$f" > "$f"; fi
       git add -A -- "$f" "$copy"
       copies=$((copies + 1))
     fi

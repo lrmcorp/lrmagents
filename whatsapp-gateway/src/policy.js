@@ -412,6 +412,17 @@ export class GroupHistory {
 // Markdown links whose target is a path under one of `roots`. Returns the text
 // without those links and the files to attach. Web links are left in the text.
 const IMAGE_EXT = new Set(['.png', '.jpg', '.jpeg', '.webp', '.gif']);
+// Workspace files never sent as attachments, whoever asks: secrets, settings, agents' memory and chat notes,
+// scheduled tasks. A reply's link is text the model wrote, and a chat can talk the model into any link.
+const PRIVATE_DIR = new Set(['memory', 'scheduler', 'sessions', 'auth', 'logins', 'browser-profile']);
+const PRIVATE_NAME = /^(MEMORY|USER|AGENT|AGENTS|RULE|RULES|SOUL|IDENTITY)\.md$|^(mcp|config|tasks|credentials|token|tokens)\.json$|\.(env|pem|key|p12|sqlite3?|db)$/i;
+export function privateFile(real, roots) {
+  const root = roots.find((r) => real.startsWith(r));
+  if (!root) return true;
+  const parts = real.slice(root.length).split('/').filter(Boolean);
+  return parts.some((p) => p.startsWith('.') || PRIVATE_DIR.has(p.toLowerCase())) || PRIVATE_NAME.test(parts.at(-1) || '');
+}
+
 export function extractLocalFiles(text, roots) {
   const files = [];
   const seen = new Set();

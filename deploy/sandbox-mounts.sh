@@ -15,7 +15,7 @@ sudo -n docker volume inspect "$VOLUME" >/dev/null 2>&1 \
   || sudo -n docker volume create --label com.docker.compose.project=cowagent --label com.docker.compose.volume=workspace "$VOLUME" >/dev/null
 
 # A bind source is resolved on the host, so a symlink there could expose host files: refuse it.
-dirs="$(sudo -n docker run --rm -v "$VOLUME":/v alpine:3.20 sh -c '
+dirs="$(sudo -n docker run --rm -v "$VOLUME":/v alpine:3.20@sha256:d9e853e87e55526f6b2917df91a2115c36dd7c696a35be12163d44e6e2a4b6bc sh -c '
   set -e; cd /v
   for d in knowledge scheduler skills; do
     if [ -L "$d" ]; then echo "symlink:$d"; exit 0; fi

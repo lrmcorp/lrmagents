@@ -587,7 +587,7 @@ function renderTree() {
     const [label, icon, title] = labels[s];
     const badge = s === 'knowledge' ? `<span class="badge" title="${S.sharedKnowledge || S.agents?.length < 2 ? 'Every agent reads these notes' : 'This agent has its own notes'}">${S.sharedKnowledge || S.agents?.length < 2 ? 'ALL AGENTS' : 'OWN'}</span>` : '';
     html += `<div class="tree-row section${S.folder === s ? ' selected-folder' : ''}" data-path="${s}" data-type="dir" title="${esc(title)}" aria-expanded="${open}">
-      <i class="fa-solid fa-chevron-right chev${open ? ' open' : ''}"></i><i class="ico ${icon}"></i><span class="name">${label}</span>${badge}
+      <i class="fa-solid fa-chevron-right chev${open ? ' open' : ''}"></i><i class="ico ${icon}"></i><span class="name">${esc(label)}</span>${badge}
       <button class="icon-btn more" data-more title="More" tabindex="-1"><i class="fa-solid fa-ellipsis"></i></button></div>`;
     if (open) {
       const list = kids.get(s) || [];
@@ -1945,6 +1945,11 @@ function renderCanvas(view, tab) {
   let data;
   try { data = JSON.parse(tab.content || '{}'); } catch { view.innerHTML = `${boardHead(tab)}<div class="doc"><div class="banner warn">This canvas file is damaged and cannot be shown.</div></div>`; return; }
   data.nodes = Array.isArray(data.nodes) ? data.nodes : []; data.edges = Array.isArray(data.edges) ? data.edges : [];
+  // Agents and Git can write .canvas files: positions go into SVG markup, so only numbers and the four sides.
+  data.nodes = data.nodes.filter((n) => n && typeof n === 'object');
+  for (const n of data.nodes) for (const k of ['x', 'y', 'width', 'height']) n[k] = Number.isFinite(+n[k]) ? +n[k] : 0;
+  data.edges = data.edges.filter((e) => e && typeof e === 'object');
+  for (const e of data.edges) for (const k of ['fromSide', 'toSide']) if (!['top', 'bottom', 'left', 'right'].includes(e[k])) delete e[k];
   tab.cv ||= { x: 0, y: 0, z: 1, fit: true };
   const tools = `<div class="cv-tools">
     <button class="icon-btn" data-cv="card" title="Add a card (or double-click the board)"><i class="fa-regular fa-note-sticky"></i></button>
@@ -2001,7 +2006,7 @@ function renderCanvas(view, tab) {
       const chosen = sel?.type === 'edge' && sel.id === e.id;
       const start = e.fromEnd === 'arrow' ? ' marker-start="url(#cv-arrow)"' : '';
       const end = e.toEnd === 'none' ? '' : ' marker-end="url(#cv-arrow)"';
-      parts.push(`<path d="${path}" class="cv-edge-hit" data-edge="${esc(e.id)}"/><path d="${path}" class="cv-edge${chosen ? ' sel' : ''}" stroke="${esc(color)}"${start}${end}/>`);
+      parts.push(`<path d="${esc(path)}" class="cv-edge-hit" data-edge="${esc(e.id)}"/><path d="${esc(path)}" class="cv-edge${chosen ? ' sel' : ''}" stroke="${esc(color)}"${start}${end}/>`);
       if (e.label) {
         const p1 = side(a, s1); const p2 = side(b, s2);
         parts.push(`<foreignObject x="${(p1[0] + p2[0]) / 2 - 80}" y="${(p1[1] + p2[1]) / 2 - 14}" width="160" height="28"><div class="cv-edge-label" data-edge="${esc(e.id)}">${esc(e.label)}</div></foreignObject>`);
@@ -2014,6 +2019,7 @@ function renderCanvas(view, tab) {
     if (n.type === 'text') return `<div class="md cv-md">${renderMarkdown(n.text || '', tab.path).html || '<p class="muted">Empty card. Double-click to write.</p>'}</div>`;
     if (n.type === 'link') {
       let host = n.url; try { host = new URL(n.url).hostname; } catch { /* as typed */ }
+      if (!/^https?:\/\//i.test(String(n.url || ''))) return `<div class="cv-link"><i class="fa-solid fa-globe"></i> ${esc(host)}<small>${esc(n.url)}</small></div>`;
       return `<a class="cv-link" href="${esc(n.url)}" target="_blank" rel="noopener noreferrer"><i class="fa-solid fa-globe"></i> ${esc(host)}<small>${esc(n.url)}</small></a>`;
     }
     if (n.type === 'file') {

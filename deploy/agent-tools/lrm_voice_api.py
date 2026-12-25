@@ -425,6 +425,12 @@ class LrmVoiceHandler:
         started = time.time()
         try:
             if op == "stt":
+                try:
+                    declared = int(web.ctx.env.get("CONTENT_LENGTH") or 0)
+                except ValueError:
+                    declared = -1
+                if not 0 < declared <= 25 << 20:
+                    return _json("400 Bad Request", {"error": "send 1 byte to 25 MB of audio"})
                 data = web.data()
                 if not data or len(data) > 25 << 20:
                     return _json("400 Bad Request", {"error": "send 1 byte to 25 MB of audio"})

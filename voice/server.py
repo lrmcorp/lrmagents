@@ -377,11 +377,11 @@ class Handler(BaseHTTPRequestHandler):
 
     def _authorised(self):
         given = self.headers.get("Authorization", "").replace("Bearer ", "", 1).strip()
-        return bool(TOKEN) and hmac.compare_digest(given.encode(), TOKEN.encode())
+        return bool(TOKEN) and hmac.compare_digest(given.encode("utf-8", "surrogateescape"), TOKEN.encode("utf-8", "surrogateescape"))
 
     def _body(self, limit):
         size = int(self.headers.get("Content-Length") or 0)
-        if size > limit:
+        if size < 0 or size > limit:
             raise ValueError("too large")
         return self.rfile.read(size)
 

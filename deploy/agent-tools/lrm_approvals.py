@@ -698,7 +698,11 @@ def next_code(state, now):
     counter = state["counter"]
     if counter.get("month") != month:
         counter.update(month=month, n=0)
+    # Codes restart every month: skip one an open case still uses, or "OK A5" could approve the wrong case.
+    taken = {c["code"] for c in state["cases"].values() if c.get("status") in OPEN}
     counter["n"] += 1
+    while f"A{counter['n']}" in taken:
+        counter["n"] += 1
     return f"A{counter['n']}"
 
 
@@ -1683,6 +1687,14 @@ def general_round(state, now, groups=None, files=None, read=None, mark=None, sen
                 held = group_send_problem(text, title, now)
                 if held:
                     why = "kode approval di teks tidak cocok dengan grup " + title
+                # A Drive file is text anyone with edit access (or a prompt-injected reviewer) can write:
+                # no links or phone numbers into a branch group, and nothing longer than a normal notice.
+                elif _LINK.search(text):
+                    why = "berisi tautan, tidak dikirim ke grup"
+                elif _PHONE.search(text):
+                    why = "berisi nomor telepon, tidak dikirim ke grup"
+                elif len(text) > 2 * QUESTION_MAX:
+                    why = f"lebih dari {2 * QUESTION_MAX} karakter, tidak dikirim ke grup"
         if why:
             mark(f, raw, f"GAGAL_LORIUM: {why}")
             info.update(done=True)
@@ -2152,6 +2164,11 @@ def owner_reply(text, now=None, groups=None):
             codes = state["lastSummary"].get("codes") or []
             if not codes:
                 return "Tidak ada kode Siap OK di daftar approval terakhir."
+            # Digests of one wave go out one after another: "OK semua" typed while they arrive could
+            # approve codes not read yet.
+            if now - float(state["lastSummary"].get("at") or 0) < 60:
+                return (f"Daftar approval baru saja bertambah ({_codes_text(codes)}). Balas \"OK semua\" lagi setelah "
+                        f"semua pesan approval masuk, atau sebut kodenya, mis. OK {codes[0]}.")
             parsed = {"action": "approve", "codes": codes}
         for code in dict.fromkeys(parsed.get("codes") or [parsed.get("code")]):
             case = find(state, code)

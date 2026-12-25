@@ -2,13 +2,14 @@
 // under DATA_DIR/<agentId>/, so links survive restarts and redeploys.
 
 import fs from 'node:fs/promises';
+import { constants as fsConstants } from 'node:fs';
 import path from 'node:path';
 import pino from 'pino';
 import QRCode from 'qrcode';
 import makeWASocket, {
   Browsers,
   DisconnectReason,
-  downloadMediaMessage,
+  downloadContentFromMessage,
   fetchLatestBaileysVersion,
   makeCacheableSignalKeyStore,
   useMultiFileAuthState,
@@ -17,7 +18,7 @@ import { approvalQueue, ask, decideApproval, hrRegister, speak } from './cowagen
 import { notePrompt, relayPrompt } from './designated.js';
 import { GroupJournal } from './journal.js';
 import { MonitorLog } from './monitor.js';
-import { GroupHistory, PairingBook, RateLimiter, approvalQueueReply, approvalReply, bareJid, batchable, buildMentionPayload, chunks, decide, deliveryKey, digits, extractLocalFiles, isOwnChat, isSelfChat, mediaKind, mentionsIn, messageText, normalizeSettings, phoneOf, quotedApprovalCode, senderPhone, toWhatsApp } from './policy.js';
+import { GroupHistory, PairingBook, RateLimiter, approvalQueueReply, approvalReply, bareJid, batchable, buildMentionPayload, chunks, decide, deliveryKey, digits, extractLocalFiles, isOwnChat, isSelfChat, mediaKind, mentionsIn, messageText, normalizeSettings, phoneOf, privateFile, quotedApprovalCode, senderPhone, toWhatsApp } from './policy.js';
 
 const DATA_DIR = process.env.DATA_DIR || '/data';
 export const journal = new GroupJournal(path.join(DATA_DIR, 'journal'));
@@ -25,6 +26,27 @@ export const journal = new GroupJournal(path.join(DATA_DIR, 'journal'));
 // transcribe_audio tools can open what people send.
 const MEDIA_DIR = process.env.MEDIA_DIR || '/media/whatsapp';
 const MEDIA_MAX_BYTES = 20 * 1024 * 1024;
+// A media message's url and directPath are written by the sender: fetch only a WhatsApp path from
+// WhatsApp's media host (never the url field, which could point inside the Docker network), and stop
+// reading once the size cap is passed (fileLength is also the sender's claim).
+const MEDIA_HOST = 'mmg.whatsapp.net';
+const DIRECT_PATH = /^\/(?!\/)[\w\-./?=&%~]+$/;
+export async function downloadMedia(part, kind, download = downloadContentFromMessage) {
+  const directPath = String(part?.directPath || '');
+  if (!part?.mediaKey || !DIRECT_PATH.test(directPath)) throw new Error('media has no WhatsApp path');
+  const stream = await download({ mediaKey: part.mediaKey, directPath }, kind, { host: MEDIA_HOST });
+  const parts = [];
+  let size = 0;
+  for await (const chunk of stream) {
+    size += chunk.length;
+    if (size > MEDIA_MAX_BYTES) {
+      stream.destroy?.();
+      throw new Error('media too large');
+    }
+    parts.push(chunk);
+  }
+  return Buffer.concat(parts);
+}
 const MEDIA_KEEP_MS = 7 * 24 * 60 * 60 * 1000;
 const EXT = { 'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp', 'audio/ogg': 'ogg', 'audio/mpeg': 'mp3', 'audio/mp4': 'm4a', 'audio/aac': 'aac', 'audio/wav': 'wav',
   'application/pdf': 'pdf', 'text/plain': 'txt', 'text/csv': 'csv', 'application/msword': 'doc', 'application/vnd.ms-excel': 'xls',
@@ -111,7 +133,7 @@ class Account {
     this.agentId = agentId;
     this.batches = new Map();
     this.lidPhone = new Map(); // LID chat -> phone number, to recognise the owner's numbers
-    this.groupLastSender = new Map(); // group -> { owner, at } of its latest incoming message
+    this.groupInFlight = new Map(); // group -> { owner, at } of the request the agent is answering now
     this.dir = path.join(DATA_DIR, agentId);
     this.authDir = path.join(this.dir, 'auth');
     this.status = 'unlinked'; // unlinked | starting | qr | connected | reconnecting | logged_out
@@ -240,7 +262,10 @@ class Account {
     if (previous && previous !== sock) {
       try { previous.end(undefined); } catch { /* already closed */ }
     }
-    sock.ev.on('creds.update', (creds) => { if (sock === this.sock) saveCreds(creds); });
+    sock.ev.on('creds.update', (creds) => {
+      // A disk error here must not crash the gateway (an unhandled rejection ends the process).
+      if (sock === this.sock) Promise.resolve(saveCreds(creds)).catch((e) => log.error({ agent: this.agentId, err: e.message }, 'could not save WhatsApp keys'));
+    });
     sock.ev.on('connection.update', (update) => {
       this.onConnection(sock, update).catch((e) => log.error({ agent: this.agentId, err: e.message }, 'connection update failed'));
     });
@@ -404,10 +429,6 @@ class Account {
       Promise.resolve().then(() => ownerHook(this.agentId)).catch((e) => log.warn({ err: e.message }, 'owner hook failed'));
     }
     const fromOwner = isSelfChat(msg.key, [sock.user?.id, sock.user?.lid]) || (!msg.key?.fromMe && this.isOwner(chat, sock));
-    // Who wrote last in a group: the owner's request there may use owner-only tools (isOwnerChat).
-    if (chat.endsWith('@g.us') && !msg.key?.fromMe && msg.message && !msg.batched && !msg.approvalChecked && !msg.hrChecked) {
-      this.groupLastSender.set(chat, { owner: this.groupRole(msg.key, sock) === 'owner', at: Date.now() });
-    }
     if (this.approvalQueueText(sock, msg, fromOwner)) {
       // Lorium's Approval Queue: the owner's OK / TOLAK / TANYA, decided by LRMagent's rules, never by the model.
       queueCall('owner_reply', { text: messageText(msg.message) })
@@ -546,13 +567,23 @@ class Account {
       }
       if (chat.endsWith('@g.us')) {
         const earlier = this.history.take(chat);
-        const who = msg.pushName ? `[${msg.pushName} asks:]\n` : '';
+        // The display name is the sender's own choice: no brackets or line breaks, and the role comes from the number.
+        const role = this.groupRole(msg.key, sock);
+        const name = String(msg.pushName || '').replace(/[\[\]\r\n]+/g, ' ').trim().slice(0, 60);
+        const who = name || role ? `[${name || 'Someone'}${role ? ` (${role})` : ''} asks:]\n` : '';
+        // The request being answered: the owner's own may ask other agents (isOwnerChat with group).
+        this.groupInFlight.set(chat, { owner: role === 'owner', at: Date.now() });
         // An admin answering Lorium's Approval Queue message by replying to it: the quoted code is the case.
         const code = this.agentId === LORIUM ? quotedApprovalCode(msg.message, myJids) : '';
         const about = code ? `[Reply to Lorium's message about ${code}]\n` : '';
         prompt = [earlier, `${who}${about}${prompt}`].filter(Boolean).join('\n\n');
       }
-      const reply = await ask({ agentId: this.agentId, conversationId: `whatsapp:${this.agentId}:${chat}`, text: prompt });
+      let reply;
+      try {
+        reply = await ask({ agentId: this.agentId, conversationId: `whatsapp:${this.agentId}:${chat}`, text: prompt });
+      } finally {
+        this.groupInFlight.delete(chat);
+      }
       clearInterval(typing);
       if (this.agentId === LORIUM && approvalsHeld) {
         approvalsHeld = false;
@@ -601,12 +632,21 @@ class Account {
 
   async saveMedia(sock, msg) {
     const kind = mediaKind(msg.message);
-    const unwrapped = msg.message?.ephemeralMessage?.message ?? msg.message?.viewOnceMessage?.message
-      ?? msg.message?.viewOnceMessageV2?.message ?? msg.message;
-    const part = (unwrapped?.documentWithCaptionMessage?.message ?? unwrapped)?.[`${kind}Message`] ?? {};
+    const partOf = (m) => {
+      const unwrapped = m.message?.ephemeralMessage?.message ?? m.message?.viewOnceMessage?.message
+        ?? m.message?.viewOnceMessageV2?.message ?? m.message;
+      return (unwrapped?.documentWithCaptionMessage?.message ?? unwrapped)?.[`${kind}Message`] ?? {};
+    };
+    const part = partOf(msg);
     if (Number(part.fileLength || 0) > MEDIA_MAX_BYTES) throw new Error('media too large');
-    const buffer = await downloadMediaMessage(msg, 'buffer', {}, { logger: quiet, reuploadRequest: sock.updateMediaMessage });
-    if (buffer.length > MEDIA_MAX_BYTES) throw new Error('media too large');
+    let buffer;
+    try {
+      buffer = await downloadMedia(part, kind);
+    } catch (error) {
+      // Expired media: WhatsApp re-uploads it on request and gives a new path.
+      if (![404, 410].includes(error?.output?.statusCode)) throw error;
+      buffer = await downloadMedia(partOf(await sock.updateMediaMessage(msg)), kind);
+    }
     const dir = path.join(MEDIA_DIR, this.agentId);
     await fs.mkdir(dir, { recursive: true });
     await this.pruneMedia(dir);
@@ -628,14 +668,19 @@ class Account {
 
   async sendFile(sock, chat, file) {
     if (this.monitoring) return;
+    let handle;
     try {
-      const real = await fs.realpath(file.path);
+      // Open first, then check where the open file really is: a path checked and reopened by name can
+      // be swapped for a symlink in between (the sandbox can write in the workspace).
+      handle = await fs.open(file.path, fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW);
+      const real = await fs.realpath(`/proc/self/fd/${handle.fd}`);
       if (!FILE_ROOTS.some((root) => real.startsWith(root))) throw new Error('outside the workspace');
+      if (privateFile(real, FILE_ROOTS)) throw new Error('a private workspace file');
       // Sora's workspace is the owner's private space: never sent to a WhatsApp chat.
       if (/\/agents\/personal(\/|$)/.test(real)) throw new Error("the owner's private space");
-      const stat = await fs.stat(real);
+      const stat = await handle.stat();
       if (!stat.isFile() || stat.size > FILE_MAX_BYTES) throw new Error('missing or larger than 16 MB');
-      const data = await fs.readFile(real);
+      const data = await handle.readFile();
       const ext = path.extname(real).toLowerCase();
       const content = file.image
         ? { image: data, caption: file.caption || undefined }
@@ -645,6 +690,8 @@ class Account {
     } catch (error) {
       log.warn({ agent: this.agentId, file: file.name, err: error.message }, 'attachment not sent');
       await this.live(sock).sendMessage(chat, { text: `(Could not attach ${file.name}.)` }).catch(() => {});
+    } finally {
+      await handle?.close().catch(() => {});
     }
   }
 
@@ -731,13 +778,13 @@ export class Accounts {
     }));
   }
 
-  // The owner's chat. With `group`, also a group whose latest message (within 30 minutes) came from
-  // one of the owner's numbers: only for asking other agents, as everyone in the group reads the answer.
+  // The owner's chat. With `group`, also a group while the agent answers a request the owner sent there
+  // (for at most 30 minutes): only for asking other agents, as everyone in the group reads the answer.
   isOwnerChat(agentId, chat, group = false) {
     const account = this.byAgent.get(agentId);
     if (!account?.sock?.user) return false;
     if (group && String(chat).endsWith('@g.us')) {
-      const last = account.groupLastSender.get(chat);
+      const last = account.groupInFlight.get(chat);
       return Boolean(last?.owner) && Date.now() - last.at < 30 * 60_000;
     }
     return account.isOwner(chat, account.sock);

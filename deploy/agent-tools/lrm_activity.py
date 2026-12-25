@@ -167,7 +167,12 @@ def remember_refs(executor, result_text):
 # Membership changes in the branch systems go only through the Approval Queue, after the owner's OK.
 _STAFF_PANELS = ("dailydosepilates.com", "limitlessfitness.id")
 _MEMBERSHIP_CHANGE = re.compile(r"(?i)(approv|setuju|\bacc\b|tolak|reject|perpanj|extend|extension|freeze|expir|berakhir|"
-                                r"masa aktif|end date|valid until|refund|transfer)")
+                                r"masa aktif|end date|valid until|refund|transfer|"
+                                # saving or confirming a form, and the date fields a membership change types into
+                                r"simpan|\bsave\b|submit|konfirmasi|confirm|\bya\b|lanjut|tanggal|sampai|selesai|until)")
+# An action reachable by just opening its URL (a GET link to approve or edit).
+_ACTION_URL = re.compile(r"(?i)/(approved?|reject(ed)?|accept|decline|acc|tolak|setuju|extend|perpanjang\w*|freeze|refund|"
+                         r"transfer|delete|hapus|destroy|update|edit|cancel|batal)\b|[?&](action|op|do)=")
 
 
 def staff_panel_refusal(executor, tool, args):
@@ -176,13 +181,25 @@ def staff_panel_refusal(executor, tool, args):
         return None
     args = args or {}
     action = str(args.get("action", "")).lower()
+    refusal = ("Not done: approving, rejecting or changing a member's dates or package in Daily Dose or Limitless is done "
+               "only by the Approval Queue after the owner's own OK for that A-code. Do not do it in the browser. "
+               "Read the system if needed, and tell the owner or the admin what you found instead.")
+    staff = lambda url: (lambda h: any(h == d or h.endswith("." + d) for d in _STAFF_PANELS))(  # noqa: E731
+        urllib.parse.urlparse(str(url or "")).netloc.lower().split("@")[-1].split(":")[0])
     if action == "navigate" and args.get("url"):
         executor._lrm_page = str(args.get("url"))
-    if action not in ("click", "press", "submit", "select", "type", "fill"):
+        parsed = urllib.parse.urlparse(str(args.get("url")))
+        if staff(args.get("url")) and _ACTION_URL.search(parsed.path + ("?" + parsed.query if parsed.query else "")):
+            executor._lrm_approval = "blocked: membership action URL in a branch system"
+            return refusal
         return None
-    host = urllib.parse.urlparse(str(args.get("url") or getattr(executor, "_lrm_page", "") or "")).netloc.lower()
-    if not any(host == d or host.endswith("." + d) for d in _STAFF_PANELS):
+    if action not in ("click", "press", "submit", "select", "type", "fill", "evaluate"):
         return None
+    if not staff(args.get("url") or getattr(executor, "_lrm_page", "")):
+        return None
+    if action == "evaluate":
+        executor._lrm_approval = "blocked: script in a branch system"
+        return refusal
     text = " ".join(str(args.get(k, "")) for k in ("selector", "text", "value", "element", "description"))
     try:
         text += " " + (getattr(executor, "_lrm_refs", None) or {}).get(int(args.get("ref")), "")
@@ -191,9 +208,7 @@ def staff_panel_refusal(executor, tool, args):
     if not _MEMBERSHIP_CHANGE.search(text):
         return None
     executor._lrm_approval = "blocked: membership change in a branch system"
-    return ("Not done: approving, rejecting or changing a member's dates or package in Daily Dose or Limitless is done "
-            "only by the Approval Queue after the owner's own OK for that A-code. Do not do it in the browser. "
-            "Read the system if needed, and tell the owner or the admin what you found instead.")
+    return refusal
 
 
 def risk(tool, args, mode, refs=None):

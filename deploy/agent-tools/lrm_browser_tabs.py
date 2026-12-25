@@ -13,7 +13,7 @@ import time
 from common.log import logger
 
 _lock = threading.RLock()
-OWN_TAB = ("scheduler_", "lrm-report:", "openai:conversation:lrm-report:")
+OWN_TAB = ("scheduler_", "lrm-report:", "openai:conversation:lrm-report:", "lrm-group-report:", "openai:conversation:lrm-group-report:")
 IDLE_CLOSE = 30 * 60
 
 

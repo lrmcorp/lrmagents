@@ -34,7 +34,7 @@ MAX_PER_PASS = 12
 MAX_CHARS = 40_000
 FOLDER = "chats"
 # Scheduled runs replay a task's prompt; the chat that set the task up is summarised itself.
-SKIP_PREFIXES = ("openai:conversation:lrm-brief:", "openai:conversation:lrm-report:", "openai:conversation:lrm-review:", "lrm-memory:",
+SKIP_PREFIXES = ("openai:conversation:lrm-brief:", "openai:conversation:lrm-report:", "openai:conversation:lrm-group-report:", "openai:conversation:lrm-review:", "lrm-memory:",
                  "scheduler_")
 WHATSAPP = "openai:conversation:whatsapp:"
 

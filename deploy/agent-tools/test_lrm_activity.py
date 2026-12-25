@@ -114,6 +114,19 @@ other = types.SimpleNamespace(_lrm_page="https://example.com/x", _lrm_refs={7: '
 check("other sites untouched", A.staff_panel_refusal(other, "browser", {"action": "click", "ref": 7}) is None)
 check("limitless covered", A.staff_panel_refusal(types.SimpleNamespace(_lrm_page="https://limitlessfitness.id/admin"),
                                                   "browser", {"action": "click", "selector": "button.extend"}) is not None)
+ex2 = types.SimpleNamespace()
+check("staff panel: viewing the approvals list allowed",
+      A.staff_panel_refusal(ex2, "browser", {"action": "navigate", "url": "https://dailydosepilates.com/approvals/34"}) is None)
+check("staff panel: an approve URL refused",
+      A.staff_panel_refusal(ex2, "browser", {"action": "navigate", "url": "https://dailydosepilates.com/requests/12/approve"}) is not None)
+check("staff panel: ?action= URL refused",
+      A.staff_panel_refusal(ex2, "browser", {"action": "navigate", "url": "https://dailydosepilates.com/m?id=3&action=extend"}) is not None)
+A.staff_panel_refusal(ex2, "browser", {"action": "navigate", "url": "https://dailydosepilates.com/members/3"})
+A.remember_refs(ex2, '[4] button "Simpan"\n[5] textbox "Sampai"\n[6] button "Ya, lanjutkan"')
+check("staff panel: Simpan refused", A.staff_panel_refusal(ex2, "browser", {"action": "click", "ref": 4}) is not None)
+check("staff panel: typing into 'Sampai' refused", A.staff_panel_refusal(ex2, "browser", {"action": "type", "ref": 5, "text": "2027-09-01"}) is not None)
+check("staff panel: 'Ya, lanjutkan' refused", A.staff_panel_refusal(ex2, "browser", {"action": "click", "ref": 6}) is not None)
+check("staff panel: scripts refused", A.staff_panel_refusal(ex2, "browser", {"action": "evaluate", "script": "fetch('/x',{method:'POST'})"}) is not None)
 
 print("FAILED" if PASS["f"] else "ALL PASSED")
 sys.exit(1 if PASS["f"] else 0)
