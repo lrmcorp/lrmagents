@@ -173,9 +173,9 @@ jobs:
           LRMAGENT_HRD_API_BASE: ${{ secrets.LRMAGENT_HRD_API_BASE || 'https://hrd.hrgroup.id' }}
           LRMAGENT_HRD_API_TOKEN: ${{ secrets.LRMAGENT_HRD_API_TOKEN }}
           # Approvers besides the owner, comma-separated 62... numbers (optionally 62...:Name).
-          LRMAGENT_HR_NUMBERS: ${{ vars.LRMAGENT_HR_NUMBERS || '' }}
+          LRMAGENT_HR_NUMBERS: ${{ secrets.LRMAGENT_HR_NUMBERS || vars.LRMAGENT_HR_NUMBERS || '' }}
           # Management numbers (comma-separated 62...): the gateway marks their group messages, whose decisions are final.
-          LRMAGENT_MANAGEMENT_NUMBERS: ${{ vars.LRMAGENT_MANAGEMENT_NUMBERS || '' }}
+          LRMAGENT_MANAGEMENT_NUMBERS: ${{ secrets.LRMAGENT_MANAGEMENT_NUMBERS || vars.LRMAGENT_MANAGEMENT_NUMBERS || '' }}
         run: |
           host="${AGENT_DOMAIN%%,*}"; export WEB_PUBLIC_URL="https://${host// /}"
           if [[ ${#WEB_PASSWORD} -lt 12 ]]; then
@@ -284,12 +284,12 @@ jobs:
             && { crontab -l 2>/dev/null | grep -v "# lrmagent-keepwarm"; echo "$line"; } | crontab - \
             && crontab -l | grep -c "# lrmagent-keepwarm"'
       # Hourly two-way sync of the knowledge vault with a private repo (README "Second brain").
-      # The repo is set either by the LRMAGENT_VAULT_REPO variable (which wins) or from the
+      # The repo is set either by the LRMAGENT_VAULT_REPO secret or variable (which wins) or from the
       # console's Vault → Git panel, through vault-control.sh (every minute). The VPS makes
       # its own deploy key; only the public half is shown.
       - name: Set up vault sync
         env:
-          VAULT_REPO: ${{ vars.LRMAGENT_VAULT_REPO }}
+          VAULT_REPO: ${{ secrets.LRMAGENT_VAULT_REPO || vars.LRMAGENT_VAULT_REPO }}
           BACKUP_PASSPHRASE: ${{ secrets.LRMAGENT_BACKUP_PASSPHRASE }}
         run: |
           if [[ -n "$VAULT_REPO" ]]; then
