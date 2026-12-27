@@ -15,6 +15,7 @@ import os
 import re
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from pathlib import Path
 
@@ -243,6 +244,56 @@ def reflex(text, lang=None):
     return {"text": said, "hud": []}
 
 
+# "Buka YouTube", "putar lagu ...": answered at once with a link. Only these addresses can open by themselves.
+_SITES = {
+    "youtube": ("YouTube", "https://www.youtube.com/"), "instagram": ("Instagram", "https://www.instagram.com/"),
+    "facebook": ("Facebook", "https://www.facebook.com/"), "tiktok": ("TikTok", "https://www.tiktok.com/"),
+    "google": ("Google", "https://www.google.com/"), "gmail": ("Gmail", "https://mail.google.com/"),
+    "google maps": ("Google Maps", "https://www.google.com/maps"), "maps": ("Google Maps", "https://www.google.com/maps"),
+    "google drive": ("Google Drive", "https://drive.google.com/"), "spotify": ("Spotify", "https://open.spotify.com/"),
+    "netflix": ("Netflix", "https://www.netflix.com/"), "wikipedia": ("Wikipedia", "https://www.wikipedia.org/"),
+    "tokopedia": ("Tokopedia", "https://www.tokopedia.com/"), "shopee": ("Shopee", "https://shopee.co.id/"),
+    "daily dose": ("Daily Dose", "https://dailydosepilates.com/"), "limitless": ("Limitless Fitness", "https://limitlessfitness.id/"),
+    "limitless fitness": ("Limitless Fitness", "https://limitlessfitness.id/"),
+}
+_SEARCH = {"youtube": "https://www.youtube.com/results?search_query=", "spotify": "https://open.spotify.com/search/",
+           "google": "https://www.google.com/search?q="}
+_ASK = r"^(?:(?:hey|hai|halo|ok) )?(?:sora )?(?:tolong |coba |please |can you )?"
+_END = r"(?: (?:dong|ya|sora|please|sekarang|now))*$"
+_OPEN_Q = re.compile(_ASK + r"(?:buka(?:kan|in)?|open(?: up)?) (?:website |situs |aplikasi |app )?(.+?)" + _END, re.I)
+_PLAY_Q = re.compile(_ASK + r"(?:putar(?:kan|in)?|puterin|setel(?:kan|in)?|mainkan|play) (?:(lagu|musik|music|songs?)(?: |$))?(.*?)"
+                     r"(?: ?(?:di|on|in|from|dari) (youtube|spotify))?" + _END, re.I)
+_FIND_Q = re.compile(_ASK + r"(?:cari(?:kan|in)?|search(?: for)?|find) (.+?) (?:di|on|in) (youtube|spotify|google)" + _END, re.I)
+
+
+def open_command(text, lang=None, spoken_only=False):
+    """{text, hud, open} for "open this site" and "play this song", else None. The page opens ``open`` in a new tab;
+    a voice-only call has no screen, so it says so instead."""
+    plain = re.sub(r"\s+", " ", re.sub(r"[^\w'&+ -]+", " ", text or "")).strip()
+    if not plain or len(plain) > 90:
+        return None
+    name = url = ""
+    find, play, site = _FIND_Q.match(plain), _PLAY_Q.match(plain), _OPEN_Q.match(plain)
+    if find:
+        where, what = find.group(2).lower(), find.group(1).strip()
+        name, url = f"{what} - {_SITES[where][0]}", _SEARCH[where] + urllib.parse.quote(what, safe="")
+    elif play and (play.group(1) or play.group(3)):  # a bare "play ..." may mean anything
+        where, what = (play.group(3) or "youtube").lower(), play.group(2).strip()
+        name = f"{what} - {_SITES[where][0]}" if what else _SITES[where][0]
+        url = _SEARCH[where] + urllib.parse.quote(what or "music", safe="")
+    elif site and site.group(1).lower() in _SITES:
+        name, url = _SITES[site.group(1).lower()]
+    if not url:
+        return None
+    want_id = lang == "id" or (lang != "en" and bool(re.search(r"\b(buka\w*|putar\w*|puterin|setel\w*|mainkan|cari\w*|tolong|lagu|di)\b", plain, re.I)))
+    if spoken_only:
+        said = ("Dari panggilan ini saya tidak bisa membuka aplikasi. Minta ke Siri, atau buka halaman Sora." if want_id
+                else "I can't open apps from this call. Ask Siri, or use the Sora page.")
+        return {"text": said, "hud": []}
+    return {"text": f"Siap, {name}." if want_id else f"Here's {name}.",
+            "hud": [{"type": "link", "title": name, "url": url}], "open": url}
+
+
 # Fast lane: small talk and general questions go straight to the model (under a second);
 # the full agent (tools, memory, about 8 s) only when the model says the turn needs it.
 FAST = os.environ.get("LRMAGENT_VOICE_FAST", "on").lower() not in ("0", "off", "false", "no")
@@ -325,6 +376,9 @@ def chat(text, image=None, lang=None, spoken_only=False):
     quick = reflex(text, lang) if image is None else None
     if quick is not None:
         return {"text": quick["text"], "hud": quick["hud"], "agent": {"id": profile.id, "name": profile.name}}
+    opened = open_command(text, lang, spoken_only) if image is None else None
+    if opened is not None:
+        return {**opened, "agent": {"id": profile.id, "name": profile.name}}
     if image is None and text:
         said = fast_reply(text, lang, profile)
         if said:

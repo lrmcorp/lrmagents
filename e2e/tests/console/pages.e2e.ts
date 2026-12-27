@@ -18,6 +18,36 @@ test('Personal page: Sora with Talk, voice and language', async ({ app, browser 
   await healthy(browser);
 });
 
+test('Personal page: "open YouTube" opens a tab, or one button when tabs are blocked', async ({ app, browser }) => {
+  await signIn(app, browser);
+  await app.open('/assets/brand/personal.html');
+  await browser.evaluate(() => {
+    const url = 'https://www.youtube.com/';
+    const real = window.fetch.bind(window);
+    window.fetch = (u: any, opts?: any) => (String(u).includes('op=chat')
+      ? Promise.resolve(new Response(JSON.stringify({ text: '', hud: [{ type: 'link', title: 'YouTube', url }], open: url }), { status: 200, headers: { 'Content-Type': 'application/json' } }))
+      : real(u, opts));
+    (window as any).opened = [];
+    (window as any).allow = true;
+    window.open = ((u: any) => { (window as any).opened.push(String(u)); return (window as any).allow ? { opener: 1 } : null; }) as any;
+  });
+  await browser.locator('#keyboard').click();
+  await browser.locator('#typed-in').fill('buka youtube');
+  await browser.locator('#typed-in').press('Enter');
+  await expect(browser.locator('.card')).toHaveCount(1);
+  expect(await browser.evaluate(() => (window as any).opened.join())).toBe('https://www.youtube.com/');
+  await expect(browser.locator('#viewer')).toBeHidden();
+
+  await browser.evaluate(() => { (window as any).allow = false; });
+  if (!(await browser.locator('#typed-in').isVisible())) await browser.locator('#keyboard').click();
+  await browser.locator('#typed-in').fill('buka youtube');
+  await browser.locator('#typed-in').press('Enter');
+  await expect(browser.locator('#viewer-link')).toBeVisible();
+  await expect(browser.locator('#viewer-link')).toHaveAttribute('href', 'https://www.youtube.com/');
+  await browser.locator('#viewer-close').click();
+  await healthy(browser);
+});
+
 test('Personal page: a HUD panel opens full screen and closes', async ({ app, browser }) => {
   await signIn(app, browser);
   await app.open('/assets/brand/personal.html');

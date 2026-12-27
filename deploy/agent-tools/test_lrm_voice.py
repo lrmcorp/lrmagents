@@ -157,5 +157,28 @@ check("Morium -> Lorium", _voice_src.fix_names("Coba kamu punya akses untuk Mori
 check("Surabya -> Surabaya", _voice_src.fix_names("laporan cabang Surabya", names) == "laporan cabang Surabaya")
 check("ordinary words stay", _voice_src.fix_names("Tolong cek laporan forum sekarang", names) == "Tolong cek laporan forum sekarang")
 
+
+# "Open this site" and "play this song" (idea from JARVIS-AI-Assistant).
+def opens(text, url, lang=None):
+    r = _voice_src.open_command(text, lang)
+    check(f"open: {text!r}", (r or {}).get("open") == url and (not url or r["hud"][0]["url"] == url))
+
+
+opens("Buka YouTube.", "https://www.youtube.com/")
+opens("Hey Sora, tolong buka Google Maps dong", "https://www.google.com/maps")
+opens("open instagram", "https://www.instagram.com/")
+opens("Putar lagu Bohemian Rhapsody", "https://www.youtube.com/results?search_query=Bohemian%20Rhapsody")
+opens("putarkan lagu Tulus di Spotify", "https://open.spotify.com/search/Tulus")
+opens("play music", "https://www.youtube.com/results?search_query=music")
+opens("play Coldplay on YouTube", "https://www.youtube.com/results?search_query=Coldplay")
+opens("cari resep rendang di youtube", "https://www.youtube.com/results?search_query=resep%20rendang")
+opens("putar lagu A&B?x=1#y", "https://www.youtube.com/results?search_query=A%26B%20x%201%20y")
+for said in ("buka laporan Daily Dose hari ini", "buka data member", "buka evil.com", "play the last voice note", "jam berapa buka daily dose",
+             "cari email dari Ana", "putar balik di depan", ""):
+    opens(said, None)
+check("open: English reply", _voice_src.open_command("open youtube")["text"] == "Here's YouTube.")
+call = _voice_src.open_command("buka youtube", None, True)
+check("open: a voice-only call says it can't", "open" not in call and call["hud"] == [] and "tidak bisa" in call["text"])
+
 print("FAILED" if PASS["f"] else "ALL PASSED")
 sys.exit(1 if PASS["f"] else 0)

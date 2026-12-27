@@ -480,6 +480,7 @@ window.SoraGesture = (() => {
       const data = await readJson(r);
       if (!r.ok) throw new Error(data.error || `HTTP ${r.status}`);
       showHud(data.hud || []);
+      if (data.open) openSite(data.open);
       $('#it').textContent = data.text || '';
       S.busy = false;
       if (data.text && !S.muted) await speak(data.text, lang); else setState('idle');
@@ -637,6 +638,15 @@ window.SoraGesture = (() => {
     if (img && !img.complete) img.addEventListener('load', fit, { once: true });
     fit();
     $('#viewer-close').focus();
+  }
+  // "Open YouTube": a new tab, or one big button where the browser allows tabs only on a tap (iPhone).
+  function openSite(address) {
+    const url = httpsUrl(address); if (!url) return;
+    S.conversation = false; // music from the new tab must not be heard as the owner talking
+    const w = window.open(url, '_blank');
+    if (w) { w.opener = null; return; }
+    const p = S.panels.find((x) => httpsUrl(x.url) === url);
+    if (p) { openViewer(p); $('#viewer-link').focus(); }
   }
   function closeViewer() {
     if (!viewing()) return;
