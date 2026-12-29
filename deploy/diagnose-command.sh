@@ -2,7 +2,7 @@
 # Runs on the VPS (diagnose.yml with part=command): does every source of the command center answer with real data?
 # Read only: counts and timings, no member names.
 cd ~/cowagent || exit 1
-sudo -n docker compose -f deploy/compose.yaml exec -T cowagent python - <<'PY' 2>&1 | grep -v '^\['
+sudo -n docker compose -f deploy/compose.yaml exec -T -e HOME=/home/agent cowagent python - <<'PY' 2>&1 | grep -v '^\['
 import sys, time
 sys.path.insert(0, "/app")
 from config import load_config; load_config()
@@ -42,3 +42,10 @@ PY
 echo "host up since: $(uptime -s) $(date +%Z)"; sudo -n journalctl --list-boots --no-pager 2>/dev/null | tail -3
 sudo -n docker events --since 5h --until 0s --filter type=container --filter event=die --filter event=start --format '{{.Time}} {{.Action}} {{.Actor.Attributes.name}}' 2>/dev/null | grep cowagent-cowagent | tail -8
 curl -s -o /dev/null -w 'signed out: %{http_code}\n' https://agent.hasseedev.com/api/lrm/command
+echo "== host, 29 Dec 15:30 to 22:40 WIB"
+sudo -n journalctl -k --no-pager --since "20 hours ago" 2>/dev/null | grep -iE "oom|out of memory|killed process|blocked for more|hung|soft lockup|I/O error" | cut -c1-200 | tail -12
+sudo -n journalctl --no-pager --since "10 hours ago" 2>/dev/null | cut -c1-13 | sort | uniq -c | tail -14
+sudo -n journalctl -u docker --no-pager --since "10 hours ago" 2>/dev/null | grep -vE "ShouldRestart|sandbox" | cut -c1-220 | tail -12
+sudo -n docker inspect --format '{{.Name}} created {{.Created}} started {{.State.StartedAt}} restarts {{.RestartCount}} oom {{.State.OOMKilled}}' $(sudo -n docker ps -aq --filter name=cowagent) 2>/dev/null
+(command -v sar >/dev/null && sar -r -f /var/log/sa/sa$(date +%d) 2>/dev/null | tail -30) || echo "no sar"
+sudo -n grep -hE "Dec 29 (0[7-9]|1[0-5]):" /var/log/cron /var/log/syslog 2>/dev/null | grep -iE "recover|lrmagent|cowagent" | tail -5 | cut -c1-200
