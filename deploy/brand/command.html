@@ -1,0 +1,561 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0b0b10">
+<title>Command center · LRMagent</title>
+<link rel="icon" href="/assets/favicon.ico">
+<link rel="stylesheet" href="/assets/brand/plus-jakarta-sans.css">
+<link rel="stylesheet" href="/assets/vendor/fontawesome/css/all.min.css">
+<style>
+  /* Dark on purpose: it hangs on monitors in a room and sleeps as a near-black clock. */
+  :root { --bg: #0b0b10; --rule: #272732; --track: #23232d; --text: #f3f2f6; --text-2: #b9b8c4; --text-3: #8f8e9c;
+          --accent: #ff4d6d; --bar: #8b8fa6; --ok: #3fbf8f; --bad: #f0a13a; --u: 16px; }
+  * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  html, body { height: 100%; }
+  body { margin: 0; background: var(--bg); color: var(--text); font: 500 var(--u)/1.45 'Plus Jakarta Sans', system-ui, sans-serif; -webkit-font-smoothing: antialiased; }
+  button, select { font: 600 14px 'Plus Jakarta Sans', system-ui, sans-serif; color: var(--text); background: none; border: 1px solid #3a3a48; border-radius: 8px; min-height: 44px; padding: 0 14px; cursor: pointer; display: inline-flex; gap: 8px; align-items: center; }
+  select { background: var(--bg); padding: 0 10px; }
+  button:hover, select:hover { border-color: var(--text-3); background-color: #17171f; }
+  button:active { background: #20202a; }
+  button.go { background: var(--accent); border-color: var(--accent); color: #18060a; }
+  button.go:hover { background: #ff6b86; border-color: #ff6b86; }
+  :focus-visible { outline: 2px solid var(--text); outline-offset: 3px; }
+  .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+
+  #sleep { position: fixed; inset: 0; z-index: 5; background: var(--bg); display: flex; flex-direction: column; justify-content: flex-end; padding: max(28px, env(safe-area-inset-top)) max(6vw, 20px) max(7vh, 28px); gap: 22px; overflow: auto; }
+  #sleep .time { font-size: clamp(88px, 24vw, 420px); font-weight: 250; line-height: .86; letter-spacing: -.05em; font-variant-numeric: tabular-nums; margin-left: -.04em; color: #d9d8e0; }
+  #sleep .date { color: var(--text-2); font-size: clamp(16px, 1.6vw, 26px); }
+  #sleep .acts { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
+  #sleep p { margin: 0; color: var(--text-3); font-size: 14px; max-width: 62ch; }
+
+  #boot { position: fixed; inset: 0; z-index: 6; background: #050508; display: grid; place-items: center; transition: opacity .6s; }
+  #boot svg { width: min(56vw, 56vh); overflow: visible; }
+  #boot path { fill: none; stroke: var(--text); stroke-width: 2.2; stroke-linecap: square; stroke-linejoin: miter; stroke-dasharray: 1; stroke-dashoffset: 1; }
+  #boot path.draw { animation: draw .75s cubic-bezier(.6, 0, .2, 1) forwards; }
+  @keyframes draw { to { stroke-dashoffset: 0; } }
+
+  #app { min-height: 100%; display: flex; flex-direction: column; padding: max(18px, env(safe-area-inset-top)) max(26px, env(safe-area-inset-right)) max(18px, env(safe-area-inset-bottom)) max(26px, env(safe-area-inset-left)); }
+  header { display: flex; align-items: center; gap: 10px 16px; flex-wrap: wrap; padding-bottom: 14px; }
+  header h1 { margin: 0; font-size: 17px; font-weight: 700; letter-spacing: -.01em; }
+  header .clock { color: var(--text-3); font-variant-numeric: tabular-nums; margin-right: auto; font-size: 15px; }
+  #board { flex: 1; display: grid; grid-template-columns: minmax(0, 1fr) minmax(340px, .95fr) minmax(0, 1fr); gap: 0 34px; min-height: 0; }
+  .col { display: flex; flex-direction: column; min-width: 0; }
+  .panel { border-top: 1px solid var(--rule); padding: 16px 0 22px; transition: opacity .45s, border-color .45s; min-width: 0; }
+  .panel.grow { flex: 1; }
+  body.lit .panel { opacity: .42; }
+  body.lit .panel.on { opacity: 1; border-top-color: var(--accent); }
+  h2 { margin: 0 0 10px; font-size: calc(var(--u) * .94); font-weight: 600; color: var(--text-2); }
+  .big { font-size: calc(var(--u) * 5.2); font-weight: 300; line-height: .95; letter-spacing: -.045em; font-variant-numeric: tabular-nums; }
+  .big small { font-size: .3em; letter-spacing: 0; color: var(--text-2); font-weight: 500; margin-left: .35em; }
+  .note { color: var(--text-3); font-size: calc(var(--u) * .875); margin: 8px 0 0; }
+  ul { list-style: none; margin: 12px 0 0; padding: 0; }
+  .cases li { display: grid; grid-template-columns: 3.2em minmax(0, 1fr) auto; gap: 0 10px; padding: 8px 0; border-top: 1px solid #1b1b23; align-items: baseline; }
+  .cases b { font-weight: 700; font-variant-numeric: tabular-nums; }
+  .cases span { overflow-wrap: anywhere; }
+  .cases em { font-style: normal; color: var(--text-3); font-size: .875em; white-space: nowrap; }
+  .cases .where { display: block; color: var(--text-3); font-size: .875em; }
+  .bars li { display: grid; grid-template-columns: minmax(0, 9.5em) 1fr 2.2em; gap: 12px; align-items: center; padding: 4px 0; }
+  .bars span { overflow-wrap: anywhere; line-height: 1.25; }
+  .bars i { height: 8px; border-radius: 0 4px 4px 0; background: var(--bar); transform-origin: left; display: block; min-width: 3px; }
+  .bars b { text-align: right; font-weight: 600; font-variant-numeric: tabular-nums; }
+  .two { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 0 26px; }
+  .day li { display: flex; gap: 14px; padding: 5px 0; } .day b { font-variant-numeric: tabular-nums; min-width: 3.6em; font-weight: 600; } .day .past { color: var(--text-3); }
+  svg text { fill: var(--text-3); font: 500 12px 'Plus Jakarta Sans', system-ui, sans-serif; }
+
+  .ring { display: grid; grid-template-columns: minmax(130px, 42%) minmax(0, 1fr); gap: 22px; align-items: center; }
+  .ring .dial { position: relative; } .ring .dial svg { width: 100%; display: block; }
+  .ring .dial div { position: absolute; inset: 0; display: grid; place-content: center; text-align: center; }
+  .ring .dial strong { font-size: calc(var(--u) * 3.1); font-weight: 300; line-height: 1; letter-spacing: -.04em; font-variant-numeric: tabular-nums; }
+  .ring .dial span { color: var(--text-3); font-size: 13px; }
+  .off li, .prob li { padding: 4px 0; display: flex; gap: 10px; align-items: baseline; overflow-wrap: anywhere; } .off, .prob { margin-top: 6px; }
+  .off i, .prob i { color: var(--bad); font-size: .85em; }
+  .good { color: var(--ok); margin-right: 8px; }
+  .legend { display: flex; gap: 16px; color: var(--text-2); font-size: 13px; margin-top: 6px; } .legend i { width: 10px; height: 10px; border-radius: 2px; display: inline-block; margin-right: 6px; }
+
+  .sora { align-items: center; text-align: center; border-left: 1px solid var(--rule); border-right: 1px solid var(--rule); padding: 0 24px; }
+  #orb { flex: none; width: min(100%, 300px, 27vh); aspect-ratio: 1; border: 0; padding: 0; background: none; display: block; border-radius: 50%; }
+  #voice { color: var(--text-3); font-size: 14px; min-height: 1.5em; }
+  #you { color: var(--text-2); min-height: 1.5em; margin-top: 4px; }
+  #cap { min-height: 5.6em; margin-top: 6px; font-size: calc(var(--u) * 1.38); line-height: 1.35; font-weight: 600; text-wrap: balance; }
+  #cap span { opacity: 0; } #cap span.said { opacity: 1; transition: opacity .12s; }
+  #cap span.key { display: inline-block; font-size: 2.1em; line-height: 1.05; font-weight: 700; color: var(--accent); letter-spacing: -.03em; }
+  .brief { width: 100%; text-align: left; margin-top: auto; padding: 8px 0 10px; }
+  .brief ul { margin-top: 0; }
+  .brief li { display: grid; grid-template-columns: 2.6em 1fr; gap: 14px; align-items: baseline; padding: 5px 0; border-top: 1px solid #1b1b23; animation: up .4s both; }
+  .brief b { font-size: calc(var(--u) * 1.6); font-weight: 400; text-align: right; font-variant-numeric: tabular-nums; letter-spacing: -.03em; line-height: 1; }
+  @keyframes up { from { opacity: 0; transform: translateY(10px); } }
+  #hud { width: 100%; text-align: left; } #hud img { max-width: 100%; max-height: 36vh; } #hud a { color: var(--text); } #hud section { border-top: 1px solid var(--rule); padding: 12px 0; } #hud p { margin: 0; white-space: pre-wrap; }
+  .talkrow { display: flex; gap: 10px; justify-content: center; flex-wrap: wrap; margin: 8px 0 14px; }
+
+  /* One monitor each: the same panels, sized to be read from across the room. */
+  body[data-screen=main], body[data-screen=health], body[data-screen=sora] { --u: clamp(16px, 1.32vw, 30px); }
+  body[data-screen=main] #board, body[data-screen=health] #board, body[data-screen=sora] #board { grid-template-columns: minmax(0, 1fr); }
+  body[data-screen=main] .col:not(.main), body[data-screen=health] .col:not(.health), body[data-screen=sora] .col:not(.sora) { display: none; }
+  body[data-screen=sora] .sora { border: 0; } body[data-screen=sora] #orb { width: min(46vh, 70vw); }
+  body:not([data-screen=main]) .main .brief { display: none; }
+  body[data-screen=sora] #cap { font-size: calc(var(--u) * 1.8); max-width: 26em; }
+  body:not([data-screen=all]) .solo { display: none; }
+  @media (min-width: 900px) {
+    body[data-screen=main] .main { display: grid; grid-template-columns: 1.15fr 1fr; gap: 0 5vw; align-content: start; }
+    body[data-screen=main] .main .panel:first-child { grid-row: span 2; }
+    /* The list slides in beside Sora once the briefing has something in it. */
+    body[data-screen=sora].briefed .sora { display: grid; grid-template-columns: 1.25fr 1fr; grid-template-rows: auto auto auto auto auto 1fr; column-gap: 5vw; justify-items: center; align-content: center; }
+    body[data-screen=sora].briefed .sora > * { grid-column: 1; }
+    body[data-screen=sora].briefed .sora > .brief, body[data-screen=sora].briefed .sora > #hud { grid-column: 2; grid-row: 1 / -1; align-self: center; margin: 0; }
+    body[data-screen=health] .health { display: grid; grid-template-columns: 1fr 1fr; gap: 0 5vw; align-content: start; }
+  }
+  #tip { position: fixed; z-index: 9; pointer-events: none; background: var(--text); color: #15141b; border-radius: 6px; padding: 5px 9px; font-size: 13px; font-weight: 600; }
+  #toast { position: fixed; z-index: 10; left: 50%; bottom: max(20px, env(safe-area-inset-bottom)); transform: translateX(-50%); width: max-content; max-width: min(92vw, 560px); background: var(--text); color: #15141b; border-radius: 8px; padding: 11px 15px; font-size: 14px; font-weight: 600; }
+
+  @media (min-width: 1081px) { body[data-screen=all] .sora { position: sticky; top: 0; height: calc(100vh - 80px); min-height: 640px; overflow-y: auto; } }
+  @media (max-width: 1080px) { #board { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); } .sora { grid-column: 1 / -1; order: -1; border: 0; padding: 0; } }
+  @media (max-width: 700px) {
+    #board { grid-template-columns: minmax(0, 1fr); } #app { padding-left: 18px; padding-right: 18px; }
+    .sora { position: static; } #orb { width: 190px; } #cap { min-height: 5em; }
+    #others, #full { display: none; } header .clock { display: none; } header h1 { width: 100%; }
+  }
+  @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation-duration: .01ms !important; transition-duration: .01ms !important; } }
+</style>
+</head>
+<body data-screen="all">
+<div id="sleep">
+  <div class="time" id="s-time"></div>
+  <div class="date" id="s-date"></div>
+  <div class="acts"><button class="go" id="wake" type="button">Wake up</button><button id="ear" type="button"><i class="fa-solid fa-microphone" aria-hidden="true"></i><span>Listen for “Wake up”</span></button></div>
+  <p id="s-note">With the microphone on, short phrases heard here are sent for transcription to catch “Wake up” or “Bangun”.</p>
+</div>
+<div id="boot" aria-hidden="true" hidden><svg viewBox="0 0 100 100"><path pathLength="1"/></svg></div>
+<main id="app">
+  <header>
+    <h1 id="title">Command center</h1><span class="clock" id="clock"></span>
+    <label class="solo"><span class="sr">Sora speaks</span><select id="lang"><option value="id">Bahasa Indonesia</option><option value="en">English</option></select></label>
+    <button id="others" class="solo" type="button">Use three screens</button>
+    <button id="full" type="button">Full screen</button>
+    <button id="tosleep" type="button">Sleep</button>
+  </header>
+  <div id="board">
+    <div class="col main">
+      <section class="panel" data-p="waiting"><h2>Waiting for your decision</h2><div id="p-waiting"></div></section>
+      <section class="panel" data-p="branches"><h2>Open requests by branch</h2><div id="p-branches"></div></section>
+      <section class="panel" data-p="followups"><h2>Report points admins have not answered</h2><div id="p-followups"></div></section>
+      <section class="panel" data-p="calendar"><h2>Your calendar today</h2><div id="p-calendar"></div></section>
+      <div class="brief"></div>
+    </div>
+    <div class="col sora">
+      <button id="orb" type="button" aria-label="Talk to Sora, or interrupt"><canvas id="cv" style="width:100%;height:100%;display:block"></canvas></button>
+      <div id="voice" role="status"></div><div id="you"></div><div id="cap" aria-hidden="true"></div><div class="sr" id="cap-sr" aria-live="polite"></div>
+      <div class="talkrow"><button id="talk" type="button"><i class="fa-solid fa-microphone" aria-hidden="true"></i><span>Talk</span></button><button id="again" type="button">Play the briefing</button></div>
+      <div id="hud"></div>
+      <div class="brief" id="brief"></div>
+    </div>
+    <div class="col health">
+      <section class="panel" data-p="whatsapp"><h2>WhatsApp numbers</h2><div id="p-whatsapp"></div></section>
+      <section class="panel" data-p="health"><h2>System</h2><div id="p-health"></div></section>
+      <section class="panel" data-p="pulse"><h2>What the agents did, per hour, last 24 hours</h2><div id="p-pulse"></div></section>
+      <section class="panel" data-p="runs"><h2>Scheduled tasks, last 7 days</h2><div id="p-runs"></div></section>
+    </div>
+  </div>
+</main>
+<div id="tip" hidden></div><div id="toast" role="alert" hidden></div>
+<script>
+(() => {
+  const $ = (s) => document.querySelector(s);
+  const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  const store = { get(k, d) { try { const v = localStorage.getItem(k); return v == null ? d : JSON.parse(v); } catch { return d; } }, set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch { /* private window */ } } };
+  const SCREENS = ['main', 'health', 'sora'];
+  const asked = new URLSearchParams(location.search).get('screen');
+  const screenName = SCREENS.includes(asked) ? asked : 'all';
+  document.body.dataset.screen = screenName;
+  $('#title').textContent = { all: 'Command center', main: 'Business', health: 'Health', sora: 'Sora' }[screenName];
+  document.title = `${$('#title').textContent} · LRMagent`;
+  const STILL = matchMedia('(prefers-reduced-motion: reduce)').matches;
+  const IOS = /iP(hone|ad|od)/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+  const sleepFor = (ms) => new Promise((r) => setTimeout(r, ms));
+  function toast(t) { const el = $('#toast'); el.textContent = t; el.hidden = false; clearTimeout(toast.t); toast.t = setTimeout(() => { el.hidden = true; }, Math.max(6000, t.length * 60)); }
+
+  // Shared by every open window of this browser. One window (the leader) owns the microphone,
+  // the voice and the data; the others only draw what it sends.
+  const V = { phase: 'sleep', bootAt: 0, data: null, focus: '', rows: [], hud: [], cap: null, you: '', voice: '', ear: false };
+  let leader = false;
+  const id = Math.random().toString(36).slice(2);
+  const bus = window.BroadcastChannel ? new BroadcastChannel('lrm-command') : { postMessage() {}, set onmessage(f) { /* one window only */ } };
+  function set(patch) { Object.assign(V, patch); draw(Object.keys(patch)); if (leader) bus.postMessage({ state: patch }); }
+  const acks = {};
+  bus.onmessage = ({ data: m }) => {
+    if (m.state && !leader) { Object.assign(V, m.state); draw(Object.keys(m.state)); }
+    else if (m.lead && m.lead !== id && leader) stepDown();
+    else if (m.hello && leader) bus.postMessage({ state: V });
+    else if (m.level != null && !leader) M.level = m.level;
+    else if (m.ack) acks[m.ack]?.();
+    else if (m.cmd && leader) { bus.postMessage({ ack: m.n }); COMMANDS[m.cmd]?.(m.arg); }
+  };
+  // Runs a command in the leading window, or takes the lead when no window answers.
+  async function run(cmd, arg) {
+    if (!leader) {
+      const n = `${id}${Date.now()}`;
+      const answered = await new Promise((r) => { acks[n] = () => r(true); bus.postMessage({ cmd, arg, n }); setTimeout(() => r(false), 350); });
+      delete acks[n];
+      if (answered) return;
+      leader = true; bus.postMessage({ lead: id });
+    }
+    COMMANDS[cmd](arg);
+  }
+  function stepDown() { leader = false; turn++; hush(); closeMic(); }
+
+  // Drawing
+  const fmt = new Intl.DateTimeFormat('en-GB', { hour: '2-digit', minute: '2-digit' });
+  const dateFmt = new Intl.DateTimeFormat('en-GB', { weekday: 'long', day: 'numeric', month: 'long' });
+  function clock() { const d = new Date(); $('#s-time').textContent = fmt.format(d); $('#s-date').textContent = dateFmt.format(d); $('#clock').textContent = `${dateFmt.format(d)}, ${fmt.format(d)}`; }
+  clock(); setInterval(clock, 5000);
+  const NA = '<p class="note">Not available right now.</p>';
+  const ago = (ts) => { const h = (Date.now() / 1000 - ts) / 3600; return !ts ? '' : h < 1 ? 'just now' : h < 48 ? `${Math.floor(h)} h` : `${Math.floor(h / 24)} days`; };
+  const s = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
+  function bars(all, max = 6) {
+    const rows = all.map(([n, v]) => [String(n).replace(/\s*-\s*ADM$/i, ''), v]);
+    const top = Math.max(...rows.map((r) => r[1]), 1);
+    const rest = rows.slice(max).reduce((a, r) => a + r[1], 0);
+    return `<ul class="bars">${rows.slice(0, max).map(([n, v]) => `<li><span>${esc(n)}</span><i style="width:${(v / top) * 100}%"></i><b>${v}</b></li>`).join('')}</ul>${rest ? `<p class="note">${rest} more in ${s(rows.length - max, 'other place')}</p>` : ''}`;
+  }
+  function panels() {
+    const d = V.data; if (!d) return;
+    const a = d.approvals; const f = d.followups; const w = d.whatsapp; const p = d.problems; const r = d.runs; const c = d.calendar; const u = d.pulse;
+    const many = screenName === 'main' ? 8 : 4;
+    $('#p-waiting').innerHTML = !a ? NA : `<div class="big">${num(a.waiting.length)}</div>${a.waiting.length ? `<ul class="cases">${a.waiting.slice(0, many).map((x) => `<li><b>${esc(x.code)}</b><span>${esc(x.text)}<span class="where">${esc(x.branch)}</span></span><em>${ago(x.since)}</em></li>`).join('')}</ul><p class="note">${a.waiting.length > many ? `${a.waiting.length - many} more. ` : ''}Decide on WhatsApp: answer Lorium with OK or TOLAK and the code.</p>` : '<p class="note">Nothing needs your OK. New requests appear here once Lorium has checked them.</p>'}`;
+    const age = d.night ? 'since last night' : 'today';
+    $('#p-branches').innerHTML = !a ? NA : `${a.branches.length ? bars(a.branches) : ''}<p class="note">${a.open ? `${s(a.asking, 'request')} waiting for an admin's answer. ` : 'No open requests. '}${s(a.new, 'new request')} and ${a.done} closed ${age}.</p>`;
+    $('#p-followups').innerHTML = !f ? NA : f.open ? `${bars(f.groups, 5)}<p class="note">${f.late} of ${f.open} open for more than 2 days.</p>` : '<p class="note">Every report point has an answer.</p>';
+    $('#p-calendar').innerHTML = c == null ? '<p class="note">Google Calendar is not connected. Connect it on the Connections page.</p>' : c.length ? `<ul class="day">${c.slice(0, 7).map((e) => `<li class="${e.ended ? 'past' : ''}"><b>${esc(e.time || 'All day')}</b><span>${esc(e.title)}</span></li>`).join('')}</ul>` : '<p class="note">Nothing on the calendar today.</p>';
+    if (!w) $('#p-whatsapp').innerHTML = NA;
+    else {
+      const off = w.numbers.filter((n) => n[1] !== 'connected'); const gap = w.total > 1 ? 7 : 0; const step = 360 / Math.max(1, w.total);
+      const at = (deg) => [50 + 44 * Math.sin(deg * Math.PI / 180), 50 - 44 * Math.cos(deg * Math.PI / 180)].map((v) => v.toFixed(2)).join(' ');
+      $('#p-whatsapp').innerHTML = `<div class="ring"><div class="dial"><svg viewBox="0 0 100 100" role="img" aria-label="${w.connected} of ${w.total} numbers connected">${w.numbers.map((n, i) => `<path d="M${at(i * step + gap / 2)} A44 44 0 ${step - gap > 180 ? 1 : 0} 1 ${at((i + 1) * step - gap / 2 - (w.total > 1 ? 0 : 0.1))}" fill="none" stroke="${n[1] === 'connected' ? 'var(--ok)' : 'var(--bad)'}" stroke-width="7" data-tip="${esc(n[0])}: ${esc(n[1])}"/>`).join('')}</svg><div><strong>${w.connected}</strong><span>of ${w.total}</span></div></div><div>${off.length ? `<ul class="off">${off.slice(0, 5).map((n) => `<li><i class="fa-solid fa-link-slash" aria-hidden="true"></i><span>${esc(n[0])}</span></li>`).join('')}</ul><p class="note">${off.length > 5 ? `${off.length - 5} more not connected. ` : 'Not connected. '}Link again on the WhatsApp page.</p>` : '<p><i class="fa-solid fa-check good" aria-hidden="true"></i>All numbers connected</p>'}</div></div>`;
+    }
+    $('#p-health').innerHTML = `${p == null ? NA : p.length ? `<ul class="prob">${p.slice(0, 5).map((x) => `<li><i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i><span>${esc(x.text)}<em class="note"> ${ago(x.since)}</em></span></li>`).join('')}</ul>` : '<div><i class="fa-solid fa-check good" aria-hidden="true"></i>No problems in the last 24 hours</div>'}${d.working == null ? '' : `<p class="note">${d.working ? `${s(d.working, 'agent run')} in progress now.` : 'No agent is working at this moment.'}</p>`}`;
+    $('#p-pulse').innerHTML = u ? pulse(u) : NA;
+    $('#p-runs').innerHTML = r ? week(r, age) : NA;
+    drawBrief();
+  }
+  function pulse(u) {
+    const top = Math.max(...u.hours, 1); const W = 480; const H = 110; const x = (i) => (i / 23) * W; const y = (v) => H - 6 - (v / top) * (H - 26);
+    const label = (i) => { const h = new Date((Math.floor(V.data.now / 3600) - 23 + i) * 3600e3); return fmt.format(h); };
+    const peak = u.hours.indexOf(Math.max(...u.hours));
+    return `<svg viewBox="0 0 ${W} ${H + 18}" width="100%" role="img" aria-label="${u.total} actions in 24 hours, busiest at ${label(peak)}"><line x1="0" x2="${W}" y1="${H - 6}" y2="${H - 6}" stroke="var(--track)"/><polyline points="${u.hours.map((v, i) => `${x(i).toFixed(1)},${y(v).toFixed(1)}`).join(' ')}" fill="none" stroke="var(--accent)" stroke-width="2" stroke-linejoin="round" vector-effect="non-scaling-stroke"/>${u.total ? `<circle cx="${x(peak)}" cy="${y(top)}" r="4" fill="var(--accent)" stroke="var(--bg)" stroke-width="2"/><text x="${Math.min(W - 4, Math.max(4, x(peak)))}" y="${y(top) - 9}" text-anchor="${peak > 19 ? 'end' : peak < 4 ? 'start' : 'middle'}">${top} at ${label(peak)}</text>` : ''}<text x="0" y="${H + 13}">${label(0)}</text><text x="${W}" y="${H + 13}" text-anchor="end">now</text>${u.hours.map((v, i) => `<rect x="${x(i) - W / 46}" y="0" width="${W / 23}" height="${H}" fill="transparent" data-tip="${label(i)}: ${s(v, 'action')}"/>`).join('')}</svg><p class="note">${s(u.total, 'action')} in total${u.tool_ok ? `, ${u.tool_ok} waiting for your OK on the Activity page` : ''}.</p>`;
+  }
+  function week(r, age) {
+    const top = Math.max(...r.days.map((d) => d[1] + d[2]), 1); const W = 480; const H = 104; const b = W / 7;
+    return `<svg viewBox="0 0 ${W} ${H + 20}" width="100%" role="img" aria-label="${esc(r.days.map((d) => `${d[0]}: ${d[1]} done, ${d[2]} failed`).join('; '))}"><line x1="0" x2="${W}" y1="${H}" y2="${H}" stroke="var(--track)"/>${r.days.map((d, i) => { const ok = (d[1] / top) * (H - 18); const bad = d[2] ? Math.max(3, (d[2] / top) * (H - 18)) : 0; const cx = i * b + b / 2; const day = new Date(`${d[0]}T12:00:00`).toLocaleDateString('en-GB', { weekday: 'short' }); return `<rect x="${cx - 12}" y="${H - ok}" width="24" height="${ok}" rx="2" fill="var(--bar)"/>${bad ? `<rect x="${cx - 12}" y="${H - ok - bad - (ok ? 2 : 0)}" width="24" height="${bad}" rx="2" fill="var(--bad)"/>` : ''}${i === 6 ? `<text x="${cx}" y="${H - ok - bad - 7}" text-anchor="middle">${d[1] + d[2]}</text>` : ''}<text x="${cx}" y="${H + 15}" text-anchor="middle">${i === 6 ? 'Today' : day}</text><rect x="${i * b}" y="0" width="${b}" height="${H}" fill="transparent" data-tip="${day}: ${d[1]} done, ${d[2]} failed"/>`; }).join('')}</svg><div class="legend"><span><i style="background:var(--bar)"></i>Done</span><span><i style="background:var(--bad)"></i>Failed</span></div><p class="note">${r.done} done and ${r.failed} failed ${age}${r.agents.length ? `. Most by ${esc(r.agents.slice(0, 3).map((x) => `${x[0]} (${x[1] + x[2]})`).join(', '))}` : ''}.</p>`;
+  }
+  addEventListener('pointermove', (e) => { const t = e.target.closest?.('[data-tip]')?.dataset.tip; const el = $('#tip'); el.hidden = !t; if (t) { el.textContent = t; el.style.left = `${Math.min(innerWidth - el.offsetWidth - 8, e.clientX + 12)}px`; el.style.top = `${Math.max(8, e.clientY - 38)}px`; } });
+  // Large figures count up once, when the dashboards first appear.
+  const num = (n) => `<span data-n="${n}">${n}</span>`;
+  function countUp(el) { const n = Number(el.dataset.n); if (STILL || !n) return; const t0 = performance.now(); (function f(now) { const k = Math.min(1, (now - t0) / 800); el.textContent = Math.round(n * (1 - (1 - k) ** 3)); if (k < 1) requestAnimationFrame(f); })(t0); }
+  function drawBrief() {
+    document.body.classList.toggle('briefed', V.rows.length > 0);
+    document.querySelectorAll('.brief').forEach(listBrief);
+  }
+  function listBrief(el) {
+    const shown = Number(el.dataset.shown || 0);
+    if (!V.rows.length) { el.innerHTML = ''; el.dataset.shown = 0; return; }
+    if (!shown || shown > V.rows.length) el.innerHTML = `<h2>${V.data?.night ? 'Since last night' : 'Today'}</h2><ul></ul>`;
+    V.rows.slice(shown > V.rows.length ? 0 : shown).forEach(([n, label]) => { el.querySelector('ul').insertAdjacentHTML('beforeend', `<li><b data-n="${n}">${n}</b><span>${esc(label)}</span></li>`); countUp(el.querySelector('li:last-child b')); });
+    el.dataset.shown = V.rows.length;
+  }
+  const https = (u) => { try { const x = new URL(u, location.origin); return x.protocol === 'https:' || x.origin === location.origin ? x.href : ''; } catch { return ''; } };
+  function drawHud() {
+    $('#hud').innerHTML = V.hud.map((p) => {
+      const url = https(p.url || '');
+      const body = p.type === 'stat' ? `<div class="big">${esc(p.value)}<small>${esc(p.unit || '')}</small></div>` : p.type === 'list' ? `<ul class="day">${(p.items || []).map((i) => `<li>${esc(typeof i === 'string' ? i : i.text || i.label || '')}</li>`).join('')}</ul>`
+        : p.type === 'chart' ? bars((p.labels || []).map((l, i) => [l, Number((p.values || [])[i]) || 0]), 8) : p.type === 'image' && url ? `<img src="${esc(url)}" alt="${esc(p.title || '')}">` : p.type === 'link' && url ? `<a href="${esc(url)}" target="_blank" rel="noopener noreferrer">Open in browser</a>` : `<p>${esc(p.body || p.text || '')}</p>`;
+      return `<section><h2>${esc(p.title || '')}</h2>${body}</section>`;
+    }).join('');
+  }
+  // The words appear as they are spoken; every window times them from the same start moment.
+  let capRun = 0;
+  function drawCap() {
+    const c = V.cap; const el = $('#cap'); const mine = ++capRun;
+    $('#cap-sr').textContent = c?.text || '';
+    if (!c) { el.textContent = ''; return; }
+    el.innerHTML = c.words.map((w, i) => `<span class="${i >= c.k0 && i <= c.k1 ? 'key' : ''}">${esc(w)}</span>`).join(' ');
+    const spans = [...el.children];
+    (function step() { if (mine !== capRun) return; const t = Date.now() - c.at; let left = false; spans.forEach((x, i) => { if (t >= c.times[i]) x.classList.add('said'); else left = true; }); if (left) requestAnimationFrame(step); })();
+  }
+  const VOICE = { listening: 'Listening', thinking: 'Thinking', speaking: 'Speaking', '': 'Tap to talk' };
+  const LETTERS = { L: 'M28 8 V92 H76', R: 'M26 92 V8 H54 A23 23 0 0 1 54 54 H26 M52 54 L78 92', M: 'M14 92 V8 L50 58 L86 8 V92' };
+  async function boot() {
+    const el = $('#boot'); const path = el.querySelector('path'); const from = V.bootAt;
+    const letters = screenName === 'all' ? ['L', 'R', 'M'] : [{ main: 'L', health: 'R', sora: 'M' }[screenName]];
+    path.classList.remove('draw'); path.setAttribute('d', ''); el.style.opacity = 1; el.hidden = false; $('#sleep').hidden = true;
+    if (screenName !== 'all') await sleepFor(Math.max(0, from + SCREENS.indexOf(screenName) * 700 - Date.now()));
+    for (const l of letters) { path.classList.remove('draw'); path.setAttribute('d', LETTERS[l]); path.getBoundingClientRect(); path.classList.add('draw'); if (screenName === 'all') await sleepFor(800); }
+    await sleepFor(Math.max(0, from + BOOT_MS - Date.now()));
+    if (V.phase === 'sleep') { el.hidden = true; return; }
+    el.style.opacity = 0; document.querySelectorAll('.big [data-n]').forEach(countUp); setTimeout(() => { el.hidden = true; }, 600);
+  }
+  const BOOT_MS = 2700;
+  function draw(keys) {
+    const has = (...k) => k.some((x) => keys.includes(x));
+    if (has('phase')) { const asleep = V.phase === 'sleep'; $('#sleep').hidden = !asleep; $('#app').inert = asleep; if (V.phase === 'boot' && $('#boot').hidden) boot(); }
+    if (has('data')) panels();
+    if (has('focus')) {
+      const lit = V.focus && document.querySelector(`.panel[data-p="${V.focus}"]`); const here = !!lit?.offsetParent; // it may be on another screen
+      document.body.classList.toggle('lit', here); document.querySelectorAll('.panel').forEach((p) => p.classList.toggle('on', p === lit));
+      if (here && innerWidth > 1080) lit.scrollIntoView({ block: 'nearest', behavior: STILL ? 'auto' : 'smooth' });
+    }
+    if (has('rows')) drawBrief();
+    if (has('hud')) drawHud();
+    if (has('cap')) drawCap();
+    if (has('you')) $('#you').textContent = V.you ? `“${V.you}”` : '';
+    if (has('voice', 'ear')) { $('#voice').textContent = V.voice === '' && V.ear ? 'Listening for you' : VOICE[V.voice]; $('#talk span').textContent = V.voice === 'speaking' ? 'Interrupt' : V.voice === 'listening' ? 'Done' : 'Talk'; $('#ear span').textContent = V.ear ? 'Listening for “Wake up”' : 'Listen for “Wake up”'; $('#ear').setAttribute('aria-pressed', String(V.ear)); }
+  }
+
+  // The orb: a ring that moves with whoever is talking.
+  const M = { level: 0, out: 0 };
+  const cv = $('#cv'); const g = cv.getContext('2d');
+  (function orb(now) {
+    requestAnimationFrame(orb);
+    const w = cv.clientWidth; if (!w || V.phase === 'sleep') return;
+    const dpr = Math.min(devicePixelRatio || 1, 2); if (cv.width !== Math.round(w * dpr)) { cv.width = cv.height = Math.round(w * dpr); }
+    g.setTransform(dpr, 0, 0, dpr, 0, 0); g.clearRect(0, 0, w, w);
+    const t = STILL ? 0 : now / 1000; const live = V.voice === 'speaking' ? (STILL ? 0.3 : 0.3 + 0.25 * Math.abs(Math.sin(t * 7.3)) + 0.15 * Math.abs(Math.sin(t * 13.1))) : V.voice === 'listening' ? M.level : 0;
+    g.translate(w / 2, w / 2);
+    for (let k = 0; k < 3; k++) {
+      g.beginPath(); const R = w * (0.3 + k * 0.045);
+      for (let i = 0; i <= 140; i++) { const a = (i / 140) * Math.PI * 2; const r = R * (1 + (Math.sin(a * (5 + k) + t * (1.4 + k * 0.5)) + Math.sin(a * (9 - k) - t * 1.9)) * (0.006 + live * 0.055)); if (i) g.lineTo(Math.cos(a) * r, Math.sin(a) * r); else g.moveTo(r, 0); }
+      g.strokeStyle = `rgba(255,77,109,${[1, 0.5, 0.22][k]})`; g.lineWidth = [4, 2, 1.2][k]; g.stroke();
+    }
+    if (V.voice === 'thinking') { g.strokeStyle = '#f3f2f6'; g.lineWidth = 2; g.beginPath(); g.arc(0, 0, w * 0.24, t * 3, t * 3 + 1.4); g.stroke(); }
+  })(0);
+
+  // Microphone: phrases are cut at pauses. Asleep, only short ones are transcribed.
+  let mic = null; let rec = null;
+  const audioSession = (type) => { try { if (navigator.audioSession) navigator.audioSession.type = type; } catch { /* not Safari */ } };
+  async function openMic() {
+    if (mic) return mic;
+    if (!navigator.mediaDevices?.getUserMedia) throw new Error('this browser has no microphone access here');
+    audioSession('play-and-record');
+    const stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
+    actx(); const an = ctx.createAnalyser(); an.fftSize = 1024; ctx.createMediaStreamSource(stream).connect(an);
+    mic = { stream, an, noise: 0.012, loud: 0, buf: new Uint8Array(1024) };
+    meter(mic); return mic;
+  }
+  function closeMic() { if (!mic) return; rec?.drop(); mic.stream.getTracks().forEach((t) => t.stop()); mic = null; M.level = 0; }
+  let ctx = null; function actx() { ctx = ctx || new (window.AudioContext || window.webkitAudioContext)(); if (ctx.state === 'suspended') ctx.resume(); }
+  function meter(m) {
+    if (mic !== m) return;
+    setTimeout(() => meter(m), 30); // a timer, not a frame: the leading window may be behind another
+    m.an.getByteTimeDomainData(m.buf); let sum = 0; for (const v of m.buf) sum += ((v - 128) / 128) ** 2;
+    const rms = Math.sqrt(sum / m.buf.length); M.level = M.level * 0.7 + Math.min(1, rms * 6) * 0.3;
+    if (V.voice === 'listening') bus.postMessage({ level: M.level });
+    m.noise = rms < m.noise ? m.noise * 0.9 + rms * 0.1 : m.noise * 0.998 + rms * 0.002;
+    const voiced = rms > Math.max(0.022, m.noise * 2.8); const now = performance.now();
+    if (!wanted) { m.loud = 0; return; }
+    if (!rec) { if (voiced) { m.loud = m.loud || now; if (now - m.loud > 120) record(m); } else m.loud = 0; return; }
+    if (voiced) rec.last = now;
+    if (now - rec.last > (V.phase === 'sleep' ? 700 : 1100) || now - rec.from > 60000) rec.end();
+  }
+  let wanted = null; // the function waiting for the next phrase
+  function record(m) {
+    const type = ['audio/webm;codecs=opus', 'audio/mp4', 'audio/ogg;codecs=opus'].find((t) => window.MediaRecorder?.isTypeSupported?.(t));
+    const r = new MediaRecorder(m.stream, type ? { mimeType: type } : undefined); const chunks = []; const now = performance.now(); let dropped = false;
+    r.ondataavailable = (e) => { if (e.data.size) chunks.push(e.data); };
+    r.onstop = () => { rec = null; m.loud = 0; if (!dropped && wanted) wanted(new Blob(chunks, { type: r.mimeType || 'audio/webm' }), mine.last - mine.from); };
+    const mine = { from: now, last: now, end() { if (r.state !== 'inactive') r.stop(); }, drop() { dropped = true; this.end(); } };
+    rec = mine; r.start();
+  }
+  async function readJson(r) {
+    if (r.status === 401) { if (window.top === window) location.assign('/'); throw new Error('Your sign-in expired: open the console and sign in again.'); }
+    const d = await r.json().catch(() => ({})); if (!r.ok) throw new Error(d.error || `the server answered ${r.status}`); return d;
+  }
+  const stt = (blob) => fetch('/api/lrm/voice?op=stt', { method: 'POST', body: blob, credentials: 'same-origin' }).then(readJson);
+  // The next thing the owner says, or '' after `ms` of quiet.
+  function hear(ms) {
+    const my = turn; set({ voice: 'listening' });
+    return new Promise((resolve) => {
+      const done = (t) => { if (wanted === phrase) wanted = null; clearInterval(watch); resolve(my === turn ? t : null); };
+      const from = Date.now();
+      const watch = setInterval(() => { if (my !== turn) done(null); else if (!rec && wanted && Date.now() - from > ms) done(''); }, 200);
+      const phrase = async (blob, spoken) => {
+        if (spoken < 180) return;
+        wanted = null; set({ voice: 'thinking' });
+        try { const d = await stt(blob); if (my !== turn) return done(null); if (d.text?.trim()) { set({ you: d.text.trim() }); return done(d.text.trim()); } } catch (e) { toast(`Couldn't understand the audio: ${e.message}`); return done(''); }
+        if (my !== turn) return done(null);
+        set({ voice: 'listening' }); wanted = phrase;
+      };
+      wanted = phrase;
+      openMic().catch((e) => { toast(e.name === 'NotAllowedError' ? 'The microphone is blocked. Allow it for this site in the browser.' : `No microphone: ${e.message}`); done(''); });
+    });
+  }
+
+  // Voice
+  const player = new Audio(); player.setAttribute('playsinline', '');
+  let turn = 0; let stopSound = null;
+  function hush() { stopSound?.(); stopSound = null; wanted = null; rec?.drop(); }
+  const tts = (text, lang) => fetch('/api/lrm/voice?op=tts', { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ text, lang }) }).then((r) => { if (!r.ok) throw new Error(`voice ${r.status}`); return r.blob(); });
+  const plain = (w) => w.toLowerCase().replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, '');
+  function caption(text, key, ms) {
+    const words = text.split(/\s+/).filter(Boolean); const weight = words.map((w) => w.length + (/[.!?,:]$/.test(w) ? 5 : 1.5)); const sum = weight.reduce((a, b) => a + b, 0);
+    let acc = 0; const times = weight.map((w) => { const t = (acc / sum) * ms; acc += w; return Math.round(t); });
+    const want = String(key || '').split(/\s+/).map(plain).filter(Boolean); let k0 = -1;
+    if (want.length) k0 = words.findIndex((_, i) => want.every((w, j) => plain(words[i + j] || '') === w));
+    return { text, words, times, k0, k1: k0 < 0 ? -2 : k0 + want.length - 1, at: Date.now() };
+  }
+  // Says one line. `audio` may already be on its way; without a server voice the device's own is used.
+  async function say(text, { key = '', lang = store.get('lrm_c_lang', 'id'), audio = null, onKey = null } = {}) {
+    const my = turn; let blob = null;
+    if (IOS) closeMic(); // an open microphone sends iPhone sound to the quiet earpiece
+    try { blob = await (audio || tts(text, lang)); } catch { /* the device voice takes over */ }
+    if (my !== turn) return false;
+    let timer = 0;
+    const start = (ms) => { const c = caption(text, key, ms); set({ voice: 'speaking', cap: c }); if (onKey) timer = setTimeout(onKey, c.k0 < 0 ? 0 : c.times[c.k0]); };
+    if (IOS) audioSession('playback');
+    const guess = 600 + text.length * 68;
+    await new Promise((resolve) => {
+      const url = blob ? URL.createObjectURL(blob) : ''; let over = false; let limit = 0;
+      const done = () => { if (over) return; over = true; clearTimeout(limit); player.onended = player.onerror = null; if (url) URL.revokeObjectURL(url); resolve(); };
+      const device = () => {
+        const synth = window.speechSynthesis; const voice = synth?.getVoices().find((v) => v.lang.toLowerCase().startsWith(lang));
+        start(guess);
+        if (voice) { const u = new SpeechSynthesisUtterance(text); u.voice = voice; u.lang = voice.lang; u.onend = done; u.onerror = done; synth.speak(u); limit = setTimeout(done, guess * 2.5); } else limit = setTimeout(done, guess);
+      };
+      stopSound = () => { player.pause(); window.speechSynthesis?.cancel(); clearTimeout(timer); done(); };
+      if (!blob) return device();
+      player.onended = done; player.onerror = () => { player.onerror = null; device(); };
+      player.src = url;
+      player.play().then(() => { const ms = Number.isFinite(player.duration) ? player.duration * 1000 : guess; if (!over) start(ms); limit = setTimeout(done, ms + 4000); })
+        .catch((e) => { if (over) return; if (e.name === 'NotAllowedError') toast('The browser blocked the sound. Tap the ring once.'); player.onerror = null; device(); });
+    });
+    stopSound = null;
+    return my === turn;
+  }
+
+  // The conversation
+  const WAKE = /\b(wake ?up|bangun|(?:hey|hai|halo|hello|hi) sora)\b/i;
+  const SLEEP = /\b(go(?: back)? to sleep|good ?night|selamat tidur|tidur (?:dulu|lagi|ya|sora)|kembali tidur)\b|^\W*tidur\W*$/i;
+  const BYE = /^\W*(?:ok(?:e|ay)?\W+)?(?:selesai|sudah dulu|udah dulu|cukup(?: dulu)?|stop|berhenti|bye|good ?bye|that'?s all|sampai nanti|dadah)(?:\W+(?:ya|dong|sora|thanks|makasih))*\W*$/i;
+  const NO = /\b(tidak|nggak|enggak|ngga|gak|ga|no|nope|nanti|later|jangan|not now|skip|belum)\b/i;
+  const YES = /\b(ya|iya|yes|yeah|yep|sure|go for it|go ahead|please|ok|oke|okay|boleh|mau|silakan|lanjut|lanjutkan|gas)\b/i;
+  const isYes = (t) => !!t && t.split(/\s+/).length <= 7 && YES.test(t) && !NO.test(t);
+  const isNo = (t) => !!t && t.split(/\s+/).length <= 7 && NO.test(t);
+  const T = { id: { what: 'Baik. Ada yang mau ditanyakan?', bye: 'Baik, sampai nanti.', night: 'Selamat istirahat.', none: 'Data belum bisa dibaca. Coba lagi sebentar.' },
+    en: { what: 'Okay. What would you like to know?', bye: 'Okay, talk soon.', night: 'Good night.', none: "I can't read the figures yet. Try again in a moment." } };
+  const lang = () => store.get('lrm_c_lang', 'id');
+
+  async function load() { const d = await fetch(`/api/lrm/command?lang=${lang()}`, { credentials: 'same-origin' }).then(readJson); set({ data: d }); return d; }
+  function idle() { set({ voice: '', focus: '' }); if (V.phase === 'sleep' && V.ear) listenForWake(); }
+  async function wake() {
+    if (V.phase !== 'sleep') return;
+    const my = ++turn; hush(); lock();
+    set({ phase: 'boot', bootAt: Date.now() + 120, rows: [], hud: [], cap: null, you: '', focus: '', voice: '' });
+    const loading = load().catch((e) => { toast(`The figures could not be read: ${e.message}`); return null; });
+    await sleepFor(BOOT_MS + 300); const d = await loading;
+    if (my !== turn) return;
+    set({ phase: 'awake' });
+    if (!d) { await say(T[lang()].none); if (my === turn) idle(); return; }
+    if (!await say(d.briefing.hello, { lang: d.briefing.lang })) return;
+    const t = await hear(9000); if (t === null) return;
+    if (isYes(t)) return brief(my);
+    if (isNo(t)) { if (await say(T[lang()].what)) talk(my); return; }
+    if (t) return answer(t, my);
+    idle();
+  }
+  async function brief(my = ++turn) {
+    let d = V.data;
+    if (!d || Date.now() / 1000 - d.now > 90 || d.briefing.lang !== lang()) { set({ voice: 'thinking' }); try { d = await load(); } catch (e) { toast(`The figures could not be read: ${e.message}`); return idle(); } if (my !== turn) return; }
+    set({ rows: [], hud: [], you: '' });
+    const b = d.briefing;
+    const read = async (list) => {
+      let next = list.length ? tts(list[0].say, b.lang) : null;
+      for (let i = 0; i < list.length; i++) {
+        const audio = next; next = list[i + 1] ? tts(list[i + 1].say, b.lang) : null; next?.catch(() => {});
+        set({ focus: list[i].focus });
+        const row = list[i].row; let shown = !row; const show = () => { if (!shown && my === turn) { shown = true; set({ rows: [...V.rows, row] }); } };
+        if (!await say(list[i].say, { key: list[i].key, lang: b.lang, audio, onKey: show })) return false;
+        show(); await sleepFor(250); if (my !== turn) return false;
+      }
+      return true;
+    };
+    if (!await read(b.beats)) return;
+    set({ focus: '' });
+    if (!await say(b.close, { lang: b.lang })) return;
+    const t = await hear(9000); if (t === null) return;
+    if (b.details.length && isYes(t)) { if (!await read(b.details)) return; set({ focus: '' }); return talk(my); }
+    if (t && !isNo(t)) return answer(t, my);
+    idle();
+  }
+  async function talk(my) { const t = await hear(12000); if (t === null) return; if (t) answer(t, my); else idle(); }
+  async function answer(text, my) {
+    if (SLEEP.test(text)) return rest(true);
+    if (BYE.test(text)) { if (await say(T[lang()].bye)) idle(); return; }
+    if (/\bbrief(?:ing)?\b/i.test(text)) return brief(my);
+    set({ voice: 'thinking', cap: null, hud: [], focus: '' });
+    try {
+      const d = await fetch('/api/lrm/voice?op=chat', { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ text, lang: lang() }) }).then(readJson);
+      if (my !== turn) return;
+      set({ hud: d.hud || [] });
+      if (d.open && https(d.open) && !window.open(d.open, '_blank')) toast('The browser blocked the new tab. Use the link on the Sora screen.');
+      for (const part of (d.text || '').match(/[^.!?]+[.!?]*(?:\s|$)|[^.!?]+$/g)?.reduce((a, x) => { if (a.length && (a[a.length - 1] + x).length < 150) a[a.length - 1] += x; else a.push(x); return a; }, []) || []) if (!await say(part.trim())) return;
+      talk(my);
+    } catch (e) { if (my === turn) { toast(e.message); idle(); } }
+  }
+  async function rest(aloud) {
+    const my = ++turn; hush();
+    if (aloud && !await say(T[lang()].night)) return;
+    if (my !== turn) return;
+    set({ phase: 'sleep', cap: null, you: '', rows: [], hud: [], focus: '', voice: '' });
+    if (V.ear) listenForWake(); else closeMic();
+  }
+  async function listenForWake() {
+    try { await openMic(); } catch (e) { set({ ear: false }); toast(e.name === 'NotAllowedError' ? 'The microphone is blocked. Allow it for this site in the browser.' : `No microphone: ${e.message}`); return; }
+    const phrase = async (blob, ms) => {
+      if (ms > 180 && ms < 3500) { try { const d = await stt(blob); if (V.phase === 'sleep' && V.ear && WAKE.test(d.text || '')) return wake(); } catch (e) { toast(`Can't listen: ${e.message}`); } }
+    };
+    if (V.phase === 'sleep') wanted = phrase;
+  }
+  let wl = null; async function lock() { try { wl = wl && !wl.released ? wl : await navigator.wakeLock?.request('screen'); } catch { /* the screen may dim */ } }
+  addEventListener('visibilitychange', () => { if (!document.hidden && (V.phase !== 'sleep' || V.ear)) lock(); });
+
+  const COMMANDS = {
+    wake, sleep: () => rest(false), brief: () => { turn++; hush(); brief(turn); },
+    ear() { set({ ear: !V.ear }); if (V.ear) { lock(); listenForWake(); } else { wanted = null; closeMic(); } },
+    talk() { if (V.voice === 'listening' && rec) { rec.end(); return; } const quiet = V.voice === 'listening'; const my = ++turn; hush(); if (quiet) idle(); else { set({ focus: '' }); talk(my); } },
+    lang() { if (V.phase === 'awake') load().catch((e) => toast(e.message)); },
+  };
+  setInterval(() => { if (leader && V.phase === 'awake' && !V.focus && V.voice !== 'speaking') load().catch(() => {}); }, 60000);
+
+  // Sound may only start after a tap; iPhones want this very player to have played in one.
+  let unlocked = false;
+  function unlock() {
+    try { actx(); } catch { /* no Web Audio */ }
+    if (unlocked || stopSound) return;
+    const n = 800; const v = new DataView(new ArrayBuffer(44 + n)); const str = (o, t) => [...t].forEach((c, i) => v.setUint8(o + i, c.charCodeAt(0)));
+    str(0, 'RIFF'); v.setUint32(4, 36 + n, true); str(8, 'WAVEfmt '); v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true); v.setUint32(24, 8000, true); v.setUint32(28, 8000, true); v.setUint16(32, 1, true); v.setUint16(34, 8, true); str(36, 'data'); v.setUint32(40, n, true);
+    for (let i = 0; i < n; i++) v.setUint8(44 + i, 128);
+    player.src = URL.createObjectURL(new Blob([v], { type: 'audio/wav' })); player.play().then(() => { unlocked = true; }).catch(() => {});
+  }
+  addEventListener('pointerdown', unlock, true); addEventListener('click', unlock, true);
+  $('#wake').onclick = () => run('wake'); $('#ear').onclick = () => run('ear'); $('#tosleep').onclick = () => run('sleep');
+  $('#again').onclick = () => run('brief'); $('#talk').onclick = $('#orb').onclick = () => run('talk');
+  $('#lang').value = lang(); $('#lang').onchange = () => { store.set('lrm_c_lang', $('#lang').value); run('lang'); };
+  addEventListener('keydown', (e) => {
+    if (e.target.closest('select, button, a, input') || e.repeat || e.metaKey || e.ctrlKey || e.altKey) return;
+    if (e.code === 'Space') { e.preventDefault(); run(V.phase === 'sleep' ? 'wake' : 'talk'); } else if (e.key === 'f' && document.fullscreenEnabled) $('#full').click();
+  });
+  if (!document.fullscreenEnabled) $('#full').hidden = true;
+  $('#full').onclick = () => (document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen()).catch(() => toast('Full screen is not allowed here. Open this page in its own tab.'));
+  addEventListener('fullscreenchange', () => { $('#full').textContent = document.fullscreenElement ? 'Exit full screen' : 'Full screen'; });
+  // Chrome and Edge can place a window on each monitor; elsewhere the windows are dragged there once.
+  $('#others').onclick = async () => {
+    let all = []; try { if (window.getScreenDetails) all = (await window.getScreenDetails()).screens; } catch { /* refused: plain windows */ }
+    const spots = [...all].sort((a, b) => a.availLeft - b.availLeft);
+    const blocked = ['main', 'health', 'sora'].filter((n, i) => { const p = spots[i]; const box = p ? `left=${p.availLeft},top=${p.availTop},width=${p.availWidth},height=${p.availHeight}` : `left=${40 + i * 60},top=${40 + i * 40},width=1200,height=760`; return !window.open(`${location.pathname}?screen=${n}`, `lrm-${n}`, `popup,${box}`); });
+    toast(blocked.length ? 'The browser blocked a window. Allow pop-ups for this site, then press the button again.' : spots.length > 2 ? 'Three windows are open, one on each screen. Press F in each for full screen, and keep this window open: it does the talking.' : 'Three windows are open. Drag each to its screen and press F for full screen. Keep this window open: it does the talking.');
+  };
+  draw(Object.keys(V)); bus.postMessage({ hello: 1 });
+})();
+</script>
+</body>
+</html>

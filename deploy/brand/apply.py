@@ -106,7 +106,7 @@ patch("agent/registry.py", 'name=builtin_name or "CowAgent",', f'name=builtin_na
 # the entry is merged into it (and restored if a saved menu lacks it).
 patch("static/js/core/menu.js",
       "    star: 'fa-star',",
-      "    whatsapp: 'fa-comments', vault: 'fa-gem', safe: 'fa-lock', personal: 'fa-circle-dot', org: 'fa-sitemap', star: 'fa-star',")
+      "    whatsapp: 'fa-comments', vault: 'fa-gem', safe: 'fa-lock', personal: 'fa-circle-dot', command: 'fa-display', org: 'fa-sitemap', star: 'fa-star',")
 patch("static/js/core/menu.js",
       "function menuMerge(saved) {",
       """function menuMerge(saved) {
@@ -119,6 +119,7 @@ function _lrmEnsureWhatsApp(doc) {
     // showing them again from the menu editor sticks.
     const pages = [
         { after: 'chat', item: { id: 'lrm-personal', type: 'url', url: '/assets/brand/personal.html', open: 'frame', title: 'Personal', icon: 'personal', hidden: false } },
+        { after: 'chat', item: { id: 'lrm-command', type: 'url', url: '/assets/brand/command.html', open: 'frame', title: 'Command center', icon: 'command', hidden: false } },
         { after: 'knowledge', hide: ['memory', 'knowledge'], item: { id: 'lrm-vault', type: 'url', url: '/assets/brand/vault.html', open: 'frame', title: 'Vault', icon: 'vault', hidden: false } },
         { after: 'knowledge', item: { id: 'lrm-safe', type: 'url', url: '/whatsapp/safe/', open: 'frame', title: 'Private vault', icon: 'safe', hidden: false } },
         { after: 'agents', item: { id: 'lrm-team', type: 'url', url: '/assets/brand/team.html', open: 'frame', title: 'Team', icon: 'org', hidden: false } },
@@ -144,7 +145,7 @@ function _lrmEnsureWhatsApp(doc) {
 function _lrmGroup(doc) {
     const sections = [
         { id: 'chat', title: '', keys: ['chat', 'artifacts'] },
-        { id: 'lrm-assistants', title: 'Assistants', keys: ['lrm-personal', 'agents', 'lrm-team'] },
+        { id: 'lrm-assistants', title: 'Assistants', keys: ['lrm-personal', 'lrm-command', 'agents', 'lrm-team'] },
         { id: 'lrm-knowledge', title: 'Knowledge', keys: ['lrm-vault', 'lrm-safe', 'skills', 'memory', 'knowledge'] },
         { id: 'lrm-connect', title: 'Connect', keys: ['lrm-whatsapp', 'lrm-connections', 'channels'] },
         { id: 'lrm-work', title: 'Work', keys: ['tasks', 'lrm-activity', 'lrm-browser'] },
@@ -839,6 +840,12 @@ patch("web_channel.py", "from channel.web.api.lrm_shortcut import LrmShortcutHan
       "from channel.web.api.lrm_approvals import LrmApprovalsHandler  # noqa: F401,E402\n")
 patch("web_channel.py", "    '/api/lrm/shortcut', 'LrmShortcutHandler',\n",
       "    '/api/lrm/shortcut', 'LrmShortcutHandler',\n    '/api/lrm/approvals', 'LrmApprovalsHandler',\n")
+# The command center page: figures and Sora's spoken briefing (lrm_command.py).
+patch("web_channel.py", "from channel.web.api.lrm_shortcut import LrmShortcutHandler  # noqa: F401,E402\n",
+      "from channel.web.api.lrm_shortcut import LrmShortcutHandler  # noqa: F401,E402\n"
+      "from channel.web.api.lrm_command import LrmCommandHandler  # noqa: F401,E402\n")
+patch("web_channel.py", "    '/api/lrm/shortcut', 'LrmShortcutHandler',\n",
+      "    '/api/lrm/shortcut', 'LrmShortcutHandler',\n    '/api/lrm/command', 'LrmCommandHandler',\n")
 # The owner's Apps Script: a Claude review changed in Drive, check that code now (lrm_approval_webhook.py).
 patch("web_channel.py", "from channel.web.api.lrm_approvals import LrmApprovalsHandler  # noqa: F401,E402\n",
       "from channel.web.api.lrm_approvals import LrmApprovalsHandler  # noqa: F401,E402\n"

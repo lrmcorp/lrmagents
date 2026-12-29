@@ -58,6 +58,7 @@ COPY deploy/agent-tools/whatsapp_tool /app/agent/tools/whatsapp_tool/
 COPY deploy/agent-tools/lrm_personal.py /app/agent/lrm_personal.py
 COPY deploy/agent-tools/lrm_voice_api.py /app/channel/web/api/lrm_voice.py
 COPY deploy/agent-tools/lrm_shortcut_api.py /app/channel/web/api/lrm_shortcut.py
+COPY deploy/agent-tools/lrm_command_api.py /app/channel/web/api/lrm_command.py
 COPY deploy/agent-tools/lrm_chats_api.py /app/channel/web/api/lrm_chats.py
 # Vault updates: agents propose, Lorium checks, the owner approves.
 COPY deploy/agent-tools/lrm_vault_flow.py /app/agent/lrm_vault_flow.py
@@ -84,7 +85,7 @@ RUN set -eux; \
     python -m compileall -q /app/agent /app/channel /app/bridge /app/models > /tmp/compile.log || { cat /tmp/compile.log; exit 1; }; \
     static=/app/channel/web/static; \
     mkdir -p "$static/brand"; \
-    cp /tmp/brand/img/*.png /tmp/brand/fonts/* /tmp/brand/brand.css /tmp/brand/usage.html /tmp/brand/vault.html /tmp/brand/vault.js /tmp/brand/topology.js /tmp/brand/personal.html /tmp/brand/sora.webmanifest /tmp/brand/shell.js /tmp/brand/activity.html /tmp/brand/connections.html /tmp/brand/browser.html /tmp/brand/team.html "$static/brand/"; \
+    cp /tmp/brand/img/*.png /tmp/brand/fonts/* /tmp/brand/brand.css /tmp/brand/usage.html /tmp/brand/vault.html /tmp/brand/vault.js /tmp/brand/topology.js /tmp/brand/personal.html /tmp/brand/command.html /tmp/brand/sora.webmanifest /tmp/brand/shell.js /tmp/brand/activity.html /tmp/brand/connections.html /tmp/brand/browser.html /tmp/brand/team.html "$static/brand/"; \
     cp -r /tmp/brand/vendor "$static/brand/vendor"; \
     python /tmp/brand/fetch_mediapipe.py "$static/brand/vendor/mediapipe"; \
     cp /tmp/brand/img/logo.jpg "$static/logo.jpg"; \
