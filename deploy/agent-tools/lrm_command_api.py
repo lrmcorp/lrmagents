@@ -8,6 +8,7 @@ import concurrent.futures
 import datetime
 import json
 import os
+import re
 import time
 import urllib.request
 
@@ -182,7 +183,8 @@ def briefing(d, lang="id"):
     wa, bad = d["whatsapp"], d["problems"]
     down = [n for n, s in wa["numbers"] if s != "connected"] if wa else []
     if bad:
-        beat(f"Ada {len(bad)} masalah sistem. {bad[0]['text']}.", f"There {'is' if len(bad) == 1 else 'are'} {_plural(len(bad), 'system problem')}. The first: {bad[0]['text']}.",
+        first = re.sub(r"\s*→.*?(?= tidak |:|$)", "", bad[0]["text"], count=1)  # the recipients are on the screen
+        beat(f"Ada {len(bad)} masalah sistem. {first}.", f"There {'is' if len(bad) == 1 else 'are'} {_plural(len(bad), 'system problem')}. The first: {first}.",
              len(bad), "health", len(bad), "system problem" + "s" * (len(bad) != 1))
     elif bad is not None and wa and not down:
         beat("Sistem normal, semua nomor WhatsApp tersambung.", "Systems are normal, and every WhatsApp number is connected.", "normal", "health")

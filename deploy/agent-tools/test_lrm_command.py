@@ -89,6 +89,8 @@ check("brief: every key is in its sentence", all(x["key"].lower() in x["say"].lo
 check("brief: details end with how to decide", len(b["details"]) == 3 and "WhatsApp" in b["details"][-1]["say"])
 e = c.briefing(FULL, "en")
 check("brief en", "1 task." in " ".join(x["say"] for x in e["beats"]) and all(x["key"].lower() in x["say"].lower() for x in e["beats"] + e["details"]))
+long_ = c.briefing({**FULL, "problems": [{"text": "Laporan Operasional 15:40 WIB – DD UNTAR → Grup DD Untar - ADM (Lorium) tidak terkirim: melewati batas waktu", "since": 1}]}, "id")
+check("brief: a problem is said without its recipients", long_["beats"][0]["say"] == "Ada 1 masalah sistem. Laporan Operasional 15:40 WIB – DD UNTAR tidak terkirim: melewati batas waktu.")
 none = c.briefing({"now": at(20), "night": False, **{k: None for k in c.SOURCES}}, "id")
 check("brief: unread sources are not mentioned", none["beats"] == [] and none["details"] == [] and none["hello"].startswith("Selamat malam"))
 print(f"\n{len(FAILS)} failed" if FAILS else "\nALL PASSED")
