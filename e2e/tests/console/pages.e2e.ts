@@ -135,7 +135,7 @@ test('Command center: wakes up and shows the dashboards', async ({ app, browser 
   await app.open('/assets/brand/command.html');
   await browser.locator('#wake').click();
   await expect(browser.locator('#sleep')).toBeHidden();
-  await expect(browser.locator('#p-waiting')).not.toBeEmpty();
+  await expect(browser.locator('#p-runs svg')).toBeVisible();
   await browser.locator('#tosleep').click();
   await expect(browser.locator('#sleep')).toBeVisible();
   await healthy(browser);
