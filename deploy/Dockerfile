@@ -53,6 +53,8 @@ COPY deploy/agent-tools/lrm_approvals_api.py /app/channel/web/api/lrm_approvals.
 COPY deploy/agent-tools/lrm_approval_webhook_api.py /app/channel/web/api/lrm_approval_webhook.py
 COPY deploy/agent-tools/approval_queue /app/agent/tools/approval_queue/
 COPY deploy/agent-tools/google_tool /app/agent/tools/google_tool/
+# Public pages and research through Firecrawl's hosted API.
+COPY deploy/agent-tools/firecrawl /app/agent/tools/firecrawl/
 COPY deploy/agent-tools/whatsapp_tool /app/agent/tools/whatsapp_tool/
 # Personal assistant: agent, voice page API, reports from other agents.
 COPY deploy/agent-tools/lrm_personal.py /app/agent/lrm_personal.py

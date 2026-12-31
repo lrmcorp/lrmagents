@@ -209,8 +209,9 @@ patch("agent/tools/__init__.py",
       "from agent.tools.site_login.site_login import SiteLogin\n"
       "from agent.tools.chat_monitor.chat_monitor import ChatMonitor\n"
       "from agent.tools.team_memory.team_memory import TeamMemory\n"
-      "from agent.tools.approval_queue.approval_queue import ApprovalQueue\n", root=app)
-patch("agent/tools/__init__.py", "    'SubagentTool',\n", "    'SubagentTool',\n    'ModelSwitch',\n    'TranscribeAudio',\n    'AskTeammate',\n    'GoogleTool',\n    'WhatsAppTool',\n    'AskAgent',\n    'VaultUpdate',\n    'SiteLogin',\n    'ChatMonitor',\n    'TeamMemory',\n    'ApprovalQueue',\n", root=app)
+      "from agent.tools.approval_queue.approval_queue import ApprovalQueue\n"
+      "from agent.tools.firecrawl.firecrawl import Firecrawl\n", root=app)
+patch("agent/tools/__init__.py", "    'SubagentTool',\n", "    'SubagentTool',\n    'ModelSwitch',\n    'TranscribeAudio',\n    'AskTeammate',\n    'GoogleTool',\n    'WhatsAppTool',\n    'AskAgent',\n    'VaultUpdate',\n    'SiteLogin',\n    'ChatMonitor',\n    'TeamMemory',\n    'ApprovalQueue',\n    'Firecrawl',\n", root=app)
 # Scheduled messages from WhatsApp chats go back to WhatsApp through the
 # gateway (deploy/agent-tools/whatsapp_relay.py, installed as channel/lrm_whatsapp_relay.py).
 patch("agent/tools/scheduler/integration.py",
