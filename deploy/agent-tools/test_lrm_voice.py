@@ -3,6 +3,7 @@
 reflex() answers the current time/date without a model; split_hud() pulls the HUD block out
 of an answer. The in-container modules the handler imports are stubbed so this runs anywhere.
 """
+import json
 import os
 import re
 import sys
@@ -179,6 +180,74 @@ for said in ("buka laporan Daily Dose hari ini", "buka data member", "buka evil.
 check("open: English reply", _voice_src.open_command("open youtube")["text"] == "Here's YouTube.")
 call = _voice_src.open_command("buka youtube", None, True)
 check("open: a voice-only call says it can't", "open" not in call and call["hud"] == [] and "tidak bisa" in call["text"])
+
+# A spoken turn as a stream (op=talk).
+V = _voice_src
+check("first piece ends at a sentence", V.take_sentence("Halo Budi. Apa", True) == ("Halo Budi.", "Apa"))
+check("a number is not cut", V.take_sentence("Totalnya Rp 1.500.000 untuk", True)[0] == "")
+check("an unfinished sentence waits", V.take_sentence("Halo Budi.", True)[0] == "")
+check("a long first sentence starts at a comma", V.take_sentence("Kalau menurut saya yang paling penting itu tidur cukup, lalu", True)[1] == "lalu")
+check("whole text in pieces", " ".join(V.in_sentences("Oke siap. Ini dia. Yang ketiga panjang sekali kalimatnya. Akhir")) == "Oke siap. Ini dia. Yang ketiga panjang sekali kalimatnya. Akhir")
+
+
+class _Lines(list):
+    def __enter__(self): return self
+    def __exit__(self, *a): return False
+
+
+def _sse(*parts):
+    def opener(body):
+        _sent.append(body)
+        return _Lines([b"data: " + json.dumps({"choices": [{"delta": {"content": p}}]}).encode() + b"\n" for p in parts] + [b"\n", b"data: [DONE]\n"])
+    return opener
+
+
+_conf["deepseek_api_key"] = "sk-test"
+V._HISTORY.update(day="", turns=[])
+check("stream: pieces in order", list(V.fast_stream("Halo", "id", _prof, _sse("Halo ", "Budi. ", "Aku baik", " sekali hari ini."))) == ["Halo Budi.", "Aku baik sekali hari ini."])
+check("stream: remembered", V._HISTORY["turns"][-1]["content"] == "Halo Budi. Aku baik sekali hari ini.")
+check("stream: no reasoning pass", _sent[-1]["stream"] and _sent[-1]["thinking"] == {"type": "disabled"})
+for marker in (("[[", "AGENT", "]]"), ("AGENT",), ("[[AGENT]]",)):
+    check(f"stream: hand-off {marker}", list(V.fast_stream("Email?", "id", _prof, _sse(*marker))) == [])
+check("stream: short answers arrive", list(V.fast_stream("Ya?", "id", _prof, _sse("Ag", "ak."))) == ["Agak."])
+
+
+def _down(body):
+    raise OSError("down")
+
+
+check("stream: failure is silent", list(V.fast_stream("Halo", "id", _prof, _down)) == [])
+
+_lp = _mod("agent.lrm_personal"); _lp.ensure_agent = lambda: None; _lp.profile = lambda: _prof
+_mod("agent") if "agent" not in sys.modules else None
+sys.modules["agent"].lrm_personal = _lp
+FULL = []
+
+
+def _full(text, image, lang, quick):
+    FULL.append((text, quick))
+    return {"text": "Ada dua email. Keduanya dari bank.", "hud": [{"type": "stat"}]}
+
+
+def events(req, pieces=(), speak=lambda t: t.encode()):
+    out = [json.loads(e[6:]) for e in V.talk(req, lambda *a: iter(pieces), _full, speak) if e.startswith(b"data")]
+    return [(e["type"], base64.b64decode(e.get("audio", "")).decode() or e.get("text")) for e in out]
+
+
+import base64  # noqa: E402
+check("talk: sentences with audio", events({"text": "Halo apa itu pilates"}, ["Satu.", "Dua."]) == [("say", "Satu."), ("say", "Dua."), ("done", None)])
+check("talk: early turn never reaches the agent", events({"text": "cek email", "early": True}) == [("agent", None)] and FULL == [])
+check("talk: the agent's turn says it is checking first", events({"text": "tolong cek email saya", "lang": "id", "agent": True}, ["x"]) ==
+      [("say", "Sebentar, saya cek dulu."), ("panels", None), ("say", "Ada dua email."), ("say", "Keduanya dari bank."), ("done", None)] and FULL == [("tolong cek email saya", False)])
+
+
+def _mute(t):
+    raise OSError("voice down")
+
+
+check("talk: no voice still gives the text", events({"text": "Halo apa itu pilates"}, ["Satu."], _mute) == [("say", "Satu."), ("done", None)])
+check("talk: muted makes no audio", events({"text": "apa itu pilates", "audio": False}, ["Satu."], _mute) == [("say", "Satu."), ("done", None)])
+check("talk: known questions are instant", events({"text": "buka youtube"}, ["x"])[0][0] == "panels")
 
 print("FAILED" if PASS["f"] else "ALL PASSED")
 sys.exit(1 if PASS["f"] else 0)

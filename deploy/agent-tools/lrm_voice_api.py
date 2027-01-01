@@ -6,17 +6,22 @@ POST ?op=tts   {text,lang}-> audio/mpeg                  the assistant's voice (
 POST ?op=chat  {text, image?, lang?} -> {text, speech, hud, agent}
      One turn with the personal agent in today's voice conversation; an image (a camera
      frame, data URL) is saved in its workspace and handed to its vision tool.
+POST ?op=talk  {text, image?, lang?, audio?, early?, agent?} -> event stream
+     The same turn while it is being made: each sentence with its audio (see talk()).
 Signed-in console only. Installed as channel/web/api/lrm_voice.py by the LRMagent image.
 """
 import base64
 import datetime
 import json
 import os
+import queue
 import re
+import threading
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import web
@@ -197,6 +202,7 @@ _GREET = re.compile(_LEAD + r"(?:halo|hai|hello|hi|hey|selamat (pagi|siang|sore|
                     r"(?: sora)?(?: ?(?:apa kabar|bagaimana kabar(?:mu| kamu| anda)?|gimana kabar(?:nya|mu)?|kabar(?:mu)? (?:baik|gimana)|"
                     r"how are you(?: doing)?|how(?:'s| is) it going))?(?: sora)?$", re.I)
 _THANKS = re.compile(_LEAD + r"(?:terima kasih(?: banyak)?|makasih(?: ya)?|thanks?(?: you)?(?: so much)?|thank you)(?: sora)?$", re.I)
+_ID_TEXT = re.compile(r"\b(yang|dan|tidak|saya|aku|anda|kamu|ini|itu|untuk|dengan|sudah|akan|bisa|ada|apa|berapa|tolong|cek|hari|laporan|kirim|buat)\b", re.I)
 _ID_WORDS = re.compile(r"\b(halo|hai|selamat|pagi|siang|sore|malam|apa|kabar|bagaimana|gimana|terima|kasih|makasih)\b", re.I)
 
 
@@ -327,13 +333,7 @@ def _owner_notes(profile):
         return ""
 
 
-def fast_reply(text, lang, profile, post=None):
-    """The model's own spoken answer, or None when the turn needs the full agent (or the lane is down)."""
-    from config import conf
-    key = conf().get("deepseek_api_key")
-    if not (FAST and key):
-        return None
-    base = (conf().get("deepseek_api_base") or "https://api.deepseek.com/v1").rstrip("/")
+def _fast_body(text, lang, profile):
     day = datetime.date.today().isoformat()
     turns = _HISTORY["turns"] if _HISTORY["day"] == day else []
     now = datetime.datetime.now(_WIB)
@@ -341,13 +341,39 @@ def fast_reply(text, lang, profile, post=None):
                                 now=f"{_ID_DAYS[now.weekday()]} {now:%d-%m-%Y %H:%M}")
     if lang:
         system += f"\nThe owner spoke {({'id': 'Bahasa Indonesia', 'zh': 'Mandarin', 'en': 'English'}).get(lang, lang)}."
-    body = {"model": FAST_MODEL, "max_tokens": 400, "messages": [{"role": "system", "content": system}, *turns, {"role": "user", "content": text}]}
+    # Small talk needs no reasoning pass; without it the first word comes sooner.
+    return {"model": FAST_MODEL, "max_tokens": 400, "thinking": {"type": "disabled"},
+            "messages": [{"role": "system", "content": system}, *turns, {"role": "user", "content": text}]}
+
+
+def _fast_open(body):
+    from config import conf
+    base = (conf().get("deepseek_api_base") or "https://api.deepseek.com/v1").rstrip("/")
+    request = urllib.request.Request(base + "/chat/completions", data=json.dumps(body).encode(), method="POST",
+                                     headers={"Authorization": f"Bearer {conf().get('deepseek_api_key')}", "Content-Type": "application/json"})
+    try:
+        return urllib.request.urlopen(request, timeout=20)
+    except urllib.error.HTTPError as e:
+        if e.code != 400 or "thinking" not in body:
+            raise
+        return _fast_open({k: v for k, v in body.items() if k != "thinking"})
+
+
+def _fast_on():
+    from config import conf
+    return bool(FAST and conf().get("deepseek_api_key"))
+
+
+def fast_reply(text, lang, profile, post=None):
+    """The model's own spoken answer, or None when the turn needs the full agent (or the lane is down)."""
+    if not _fast_on():
+        return None
+    day = datetime.date.today().isoformat()
+    body = _fast_body(text, lang, profile)
     started = time.time()
     try:
         if post is None:
-            request = urllib.request.Request(base + "/chat/completions", data=json.dumps(body).encode(), method="POST",
-                                             headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"})
-            with urllib.request.urlopen(request, timeout=20) as r:
+            with _fast_open(body) as r:
                 reply = json.loads(r.read())
         else:
             reply = post(body)
@@ -364,7 +390,169 @@ def fast_reply(text, lang, profile, post=None):
     return answer
 
 
-def chat(text, image=None, lang=None, spoken_only=False):
+_END = re.compile(r"[.!?…]+[\"')\]]*\s+|[。！？]+|\n+")
+_PAUSE = re.compile(r"[,;:]\s+|[，；：]")
+
+
+def take_sentence(buffer, first=False):
+    """(a piece ready to be spoken or '', what is left). The first piece may end at a comma, so the voice starts sooner."""
+    for m in _END.finditer(buffer):
+        if len(buffer[:m.end()].strip()) >= (6 if first else 30):
+            return buffer[:m.end()].strip(), buffer[m.end():]
+    if first:
+        for m in _PAUSE.finditer(buffer):
+            if m.end() >= 40:
+                return buffer[:m.end()].strip(), buffer[m.end():]
+    return "", buffer
+
+
+def in_sentences(text):
+    out, rest = [], text.strip()
+    while True:
+        piece, rest = take_sentence(rest + " ", not out)
+        rest = rest.strip()
+        if not piece:
+            return out + ([rest] if rest else [])
+        out.append(piece)
+
+
+def fast_stream(text, lang, profile, opener=None):
+    """Yields the spoken answer piece by piece while the model still writes. Yields nothing when the turn needs the agent."""
+    if not _fast_on():
+        return
+    day = datetime.date.today().isoformat()
+    body = {**_fast_body(text, lang, profile), "stream": True}
+    buffer, said, started = "", [], time.time()
+    try:
+        with (opener or _fast_open)(body) as r:
+            for line in r:
+                line = line.decode("utf-8", "replace").strip()
+                if not line.startswith("data:"):
+                    continue
+                if line[5:].strip() == "[DONE]":
+                    break
+                choices = json.loads(line[5:]).get("choices") or [{}]
+                buffer += (choices[0].get("delta") or {}).get("content") or ""
+                head = buffer.lstrip()
+                if not said and (head.startswith("[") or "AGENT".startswith(head[:5].upper())):
+                    if len(head) < 9:
+                        continue  # may still turn out to be the hand-off marker
+                    if "AGENT" in head[:9]:
+                        break
+                if "[[AGENT" in buffer:
+                    break
+                piece, buffer = take_sentence(buffer, not said)
+                if piece:
+                    said.append(piece)
+                    yield piece
+    except Exception as e:  # noqa: BLE001 - the agent answers instead, or what was said stands
+        logger.warning(f"[Voice] fast stream stopped after {len(said)} pieces: {type(e).__name__}: {str(e)[:120]}")
+        if not said:
+            return
+    rest = buffer.strip()
+    if "[[AGENT" in rest or (not said and rest.strip("[]. ").upper() == "AGENT"):
+        rest = ""
+    if rest:
+        said.append(rest)
+        yield rest
+    if said:
+        _remember(day, text, " ".join(said))
+        logger.info(f"[Voice] fast stream answered in {time.time() - started:.1f}s ({len(said)} pieces)")
+
+
+_WAIT = {"id": "Sebentar, saya cek dulu.", "zh": "稍等，我查一下。", "en": "One moment, let me check."}
+
+
+def _tts(text, lang=None, voice=None):
+    return _voice("/tts", data=json.dumps({"text": text[:4000], "lang": lang, "voice": voice, "format": "mp3", "engine": "google"}).encode(),
+                  headers={"Content-Type": "application/json"}, timeout=300)
+
+
+def talk(req, stream=None, full=None, speak=None):
+    """One spoken turn as events: 'say' (a sentence with its audio) as soon as each is ready, 'panels', then 'done'.
+
+    early: the owner may not have finished. Only an answer that changes nothing is given; 'agent' says the rest must wait.
+    agent: skip the quick lane, it already handed this turn over.
+    """
+    from agent import lrm_personal
+    lrm_personal.ensure_agent()
+    profile = lrm_personal.profile()
+    if profile is None:
+        raise RuntimeError("the personal assistant does not exist yet")
+    text, image, lang = fix_names(str(req.get("text") or "").strip()[:4000]), req.get("image"), req.get("lang") or None
+    early, aloud = bool(req.get("early")), req.get("audio") is not False
+    speak = speak or (lambda t: _tts(t, lang)[0])
+    events, gone, started = queue.Queue(), threading.Event(), time.time()
+    pool = ThreadPoolExecutor(max_workers=3)
+
+    def say(piece, **extra):
+        piece = media_panels(split_hud(piece)[0])[0]
+        if piece and not gone.is_set():
+            events.put(({"type": "say", "text": piece, **extra}, pool.submit(speak, piece) if aloud else None))
+
+    def panels(result):
+        if result.get("hud") or result.get("open"):
+            events.put(({"type": "panels", "hud": result.get("hud") or [], "open": result.get("open")}, None))
+
+    def work():
+        try:
+            quick = (reflex(text, lang) or open_command(text, lang)) if image is None else None
+            if quick:
+                panels(quick)
+                for piece in in_sentences(quick["text"]):
+                    say(piece)
+                return events.put(({"type": "done"}, None))
+            if image is None and text and not req.get("agent"):
+                spoke = False
+                for piece in (stream or fast_stream)(text, lang, profile):
+                    if gone.is_set():
+                        return None
+                    spoke = True
+                    say(piece)
+                if spoke:
+                    return events.put(({"type": "done"}, None))
+            if early:
+                return events.put(({"type": "agent"}, None))
+            if gone.is_set():
+                return None
+            if aloud:
+                say(_WAIT.get(lang or ("id" if _ID_TEXT.search(text) else "en"), _WAIT["en"]), wait=True)
+            result = (full or chat)(text, image, lang, quick=False)
+            panels(result)
+            for piece in in_sentences(result["text"]):
+                say(piece)
+            events.put(({"type": "done"}, None))
+        except Exception as e:  # noqa: BLE001 - the page shows the reason
+            logger.warning(f"[Voice] talk failed: {e}")
+            events.put(({"type": "error", "error": str(e)[:500]}, None))
+
+    threading.Thread(target=work, daemon=True, name="lrm-voice-talk").start()
+    first = True
+    try:
+        while True:
+            try:
+                event, audio = events.get(timeout=10)
+            except queue.Empty:
+                yield b": still working\n\n"
+                continue
+            if audio is not None:
+                try:
+                    event["audio"] = base64.b64encode(audio.result()).decode()
+                except Exception as e:  # noqa: BLE001 - the page speaks this sentence with the device voice
+                    logger.warning(f"[Voice] no audio for a sentence: {type(e).__name__}: {str(e)[:120]}")
+            if first and event["type"] == "say":
+                first = False
+                logger.info(f"[Voice] first words ready after {time.time() - started:.1f}s")
+            event["seconds"] = round(time.time() - started, 2)
+            yield f"data: {json.dumps(event, ensure_ascii=False)}\n\n".encode()
+            if event["type"] in ("done", "error", "agent"):
+                return
+    finally:
+        gone.set()
+        pool.shutdown(wait=False, cancel_futures=True)
+
+
+def chat(text, image=None, lang=None, spoken_only=False, quick=True):
     from agent import lrm_personal
     from config import conf
     lrm_personal.ensure_agent()
@@ -373,13 +561,13 @@ def chat(text, image=None, lang=None, spoken_only=False):
         raise RuntimeError("the personal assistant does not exist yet")
     # Deterministic quick asks skip the model entirely (not when a camera frame is attached).
     text = fix_names(text) if text else text
-    quick = reflex(text, lang) if image is None else None
-    if quick is not None:
-        return {"text": quick["text"], "hud": quick["hud"], "agent": {"id": profile.id, "name": profile.name}}
-    opened = open_command(text, lang, spoken_only) if image is None else None
+    known = reflex(text, lang) if image is None and quick else None
+    if known is not None:
+        return {"text": known["text"], "hud": known["hud"], "agent": {"id": profile.id, "name": profile.name}}
+    opened = open_command(text, lang, spoken_only) if image is None and quick else None
     if opened is not None:
         return {**opened, "agent": {"id": profile.id, "name": profile.name}}
-    if image is None and text:
+    if image is None and text and quick:
         said = fast_reply(text, lang, profile)
         if said:
             return {"text": said, "hud": [], "agent": {"id": profile.id, "name": profile.name}}
@@ -492,18 +680,22 @@ class LrmVoiceHandler:
                 from urllib.parse import quote
                 prompt = quote(", ".join(vocabulary()) + ".")
                 body, _ = _voice("/stt", data=data, headers={"Content-Type": "application/octet-stream", "X-Prompt": prompt,
+                                                             **({"X-Early": "1"} if web.ctx.env.get("HTTP_X_EARLY") else {}),
                                                              **({"X-Lang": lang} if lang else {})}, timeout=300)
                 result = json.loads(body)
                 result["text"] = fix_names(result.get("text") or "")
                 return _json("200 OK", result)
             req = json.loads(web.data() or b"{}")
             if op == "tts":
-                body, headers = _voice("/tts", data=json.dumps({"text": str(req.get("text") or "")[:4000], "lang": req.get("lang"),
-                                                                "voice": req.get("voice"), "format": "mp3", "engine": "google"}).encode(),
-                                       headers={"Content-Type": "application/json"}, timeout=300)
+                body, headers = _tts(str(req.get("text") or ""), req.get("lang"), req.get("voice"))
                 web.header("Content-Type", headers.get("Content-Type") or "audio/mpeg")
                 web.header("X-Lang", headers.get("X-Lang") or "")
                 return body
+            if op == "talk":
+                web.header("Content-Type", "text/event-stream; charset=utf-8")
+                web.header("Cache-Control", "no-cache")
+                web.header("X-Accel-Buffering", "no")
+                return talk(req)
             if op == "chat":
                 result = chat(str(req.get("text") or "").strip()[:4000], req.get("image"), req.get("lang"))
                 result["seconds"] = round(time.time() - started, 1)

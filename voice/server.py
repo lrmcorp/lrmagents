@@ -341,11 +341,15 @@ def transcribe_groq(data, lang=None, prompt=None, post=None):
             "duration": round(float(reply.get("duration") or 0), 2), "engine": "groq"}
 
 
-def transcribe(data, lang=None, prompt=None):
+def transcribe(data, lang=None, prompt=None, cloud_only=False):
+    if cloud_only and not GROQ_KEY:
+        raise RuntimeError("no cloud speech-to-text")
     if GROQ_KEY:
         try:
             return transcribe_groq(data, lang, prompt)
         except Exception as e:  # noqa: BLE001 - the local model answers instead
+            if cloud_only:
+                raise
             why = getattr(e, "read", lambda: b"")()[:200].decode(errors="replace")
             print(f"[voice] Groq speech-to-text unavailable, using the local model: {type(e).__name__}: {str(e)[:120]} {why}", flush=True)
     audio = decode(data)
@@ -404,7 +408,8 @@ class Handler(BaseHTTPRequestHandler):
             if self.path.startswith("/stt"):
                 lang = self.headers.get("X-Lang") or None
                 prompt = urllib.parse.unquote(self.headers.get("X-Prompt") or "") or None
-                result = transcribe(self._body(25 << 20), lang, prompt)
+                # X-Early: a first try while the owner may still be talking; not worth the slow local model.
+                result = transcribe(self._body(25 << 20), lang, prompt, bool(self.headers.get("X-Early")))
                 result["seconds"] = round(time.time() - started, 2)
                 return self._send(200, result)
             if self.path == "/tts":

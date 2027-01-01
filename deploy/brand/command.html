@@ -487,17 +487,43 @@
     idle();
   }
   async function talk(my) { const t = await hear(12000); if (t === null) return; if (t) answer(t, my); else idle(); }
+  // Sora's answer as it is being made: sentences with their audio, and panels.
+  async function* spoken(body, current) {
+    const ctl = new AbortController();
+    try {
+      const r = await fetch('/api/lrm/voice?op=talk', { method: 'POST', credentials: 'same-origin', signal: ctl.signal, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+      if (!r.ok) return void await readJson(r);
+      const reader = r.body.getReader(); const dec = new TextDecoder(); let buf = '';
+      for (;;) {
+        const { value, done } = await reader.read();
+        if (!current()) return;
+        if (done) throw new Error('the connection to LRMagent was lost');
+        buf += dec.decode(value, { stream: true });
+        for (let i = buf.indexOf('\n\n'); i >= 0; i = buf.indexOf('\n\n')) {
+          const line = buf.slice(0, i); buf = buf.slice(i + 2);
+          if (!line.startsWith('data:')) continue;
+          const d = JSON.parse(line.slice(5));
+          if (d.type === 'done') return;
+          if (d.type === 'error') throw new Error(d.error);
+          yield d;
+        }
+      }
+    } finally { ctl.abort(); }
+  }
   async function answer(text, my) {
     if (SLEEP.test(text)) return rest(true);
     if (BYE.test(text)) { if (await say(T[lang()].bye)) idle(); return; }
     if (/\bbrief(?:ing)?\b/i.test(text)) return brief(my);
     set({ voice: 'thinking', cap: null, hud: [], focus: '' });
     try {
-      const d = await fetch('/api/lrm/voice?op=chat', { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ text, lang: lang() }) }).then(readJson);
+      for await (const d of spoken({ text, lang: lang() }, () => my === turn)) {
+        if (d.type === 'panels') {
+          set({ hud: d.hud || [] });
+          if (d.open && https(d.open) && !window.open(d.open, '_blank')) toast('The browser blocked the new tab. Use the link on the Sora screen.');
+        } else if (!await say(d.text, { audio: d.audio ? new Blob([Uint8Array.from(atob(d.audio), (c) => c.charCodeAt(0))], { type: 'audio/mpeg' }) : null })) return;
+        else set({ voice: 'thinking' });
+      }
       if (my !== turn) return;
-      set({ hud: d.hud || [] });
-      if (d.open && https(d.open) && !window.open(d.open, '_blank')) toast('The browser blocked the new tab. Use the link on the Sora screen.');
-      for (const part of (d.text || '').match(/[^.!?]+[.!?]*(?:\s|$)|[^.!?]+$/g)?.reduce((a, x) => { if (a.length && (a[a.length - 1] + x).length < 150) a[a.length - 1] += x; else a.push(x); return a; }, []) || []) if (!await say(part.trim())) return;
       talk(my);
     } catch (e) { if (my === turn) { toast(e.message); idle(); } }
   }

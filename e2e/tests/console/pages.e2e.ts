@@ -24,8 +24,8 @@ test('Personal page: "open YouTube" opens a tab, or one button when tabs are blo
   await browser.evaluate(() => {
     const url = 'https://www.youtube.com/';
     const real = window.fetch.bind(window);
-    window.fetch = (u: any, opts?: any) => (String(u).includes('op=chat')
-      ? Promise.resolve(new Response(JSON.stringify({ text: '', hud: [{ type: 'link', title: 'YouTube', url }], open: url }), { status: 200, headers: { 'Content-Type': 'application/json' } }))
+    window.fetch = (u: any, opts?: any) => (String(u).includes('op=talk')
+      ? Promise.resolve(new Response(`data: ${JSON.stringify({ type: 'panels', hud: [{ type: 'link', title: 'YouTube', url }], open: url })}\n\ndata: {"type":"done"}\n\n`, { status: 200, headers: { 'Content-Type': 'text/event-stream' } }))
       : real(u, opts));
     (window as any).opened = [];
     (window as any).allow = true;
@@ -62,8 +62,8 @@ test('Personal page: a HUD panel opens full screen and closes', async ({ app, br
       { type: 'link', title: 'Unsafe', url: 'javascript:alert(1)' },
     ];
     const real = window.fetch.bind(window);
-    window.fetch = (url: any, opts?: any) => (String(url).includes('op=chat')
-      ? Promise.resolve(new Response(JSON.stringify({ text: '', hud }), { status: 200, headers: { 'Content-Type': 'application/json' } }))
+    window.fetch = (url: any, opts?: any) => (String(url).includes('op=talk')
+      ? Promise.resolve(new Response(`data: ${JSON.stringify({ type: 'panels', hud })}\n\ndata: {"type":"done"}\n\n`, { status: 200, headers: { 'Content-Type': 'text/event-stream' } }))
       : real(url, opts));
   });
   await browser.locator('#keyboard').click();

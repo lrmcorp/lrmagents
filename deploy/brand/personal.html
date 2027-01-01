@@ -332,6 +332,7 @@ window.SoraGesture = (() => {
       // so a fan or traffic is not taken for speech.
       noise = rms < noise ? noise * 0.9 + rms * 0.1 : noise * 0.998 + rms * 0.002;
       const voiced = rms > Math.max(0.022, noise * 2.8);
+      if (S.speaking && !S.rec) { interrupt(rms > Math.max(0.045, noise * 3.5), now); loudSince = 0; return; }
       if (S.busy || S.state === 'speaking') { loudSince = 0; return; }
       if (!S.rec) {
         // hands-free: start when the owner starts talking
@@ -342,16 +343,23 @@ window.SoraGesture = (() => {
       if (voiced) {
         S.lastVoice = now;
         S.voiceRun = S.voiceRun || now;
-        if (now - S.voiceRun > 250) S.spoke = true; // real speech, not a click
+        if (now - S.voiceRun > 250) { S.spoke = true; if (S.early && S.voiceRun > S.early.at) dropEarly(); } // real speech, not a click
       } else if (now - (S.lastVoice || 0) > 250) S.voiceRun = 0;
       if (S.held) return; // push-to-talk: the release ends it
-      if (S.spoke && now - S.lastVoice > SILENCE_MS) stopRec();
+      const quiet = now - S.lastVoice;
+      if (S.spoke && quiet > EARLY_MS && S.cloudStt && !S.early && now - (S.earlyAt || -1e9) > EARLY_GAP_MS && now - S.recAt < 60000) startEarly(now);
+      if (S.spoke && quiet > SILENCE_MS && !settle(quiet)) stopRec();
       else if (!S.spoke && now - S.recAt > 8000) { S.discard = true; stopRec(); }
       else if (now - S.recAt > 120000) stopRec();
     })();
     return S.stream;
   }
   const SILENCE_MS = 1300; // this long a pause after speaking ends the recording
+  // After a short pause the words so far are already transcribed and answered, while the recording goes on.
+  // Speaking again before Sora's first word drops that answer, so a pause to think never cuts the owner off.
+  const EARLY_MS = 550;
+  const EARLY_GAP_MS = 3100; // the speech-to-text allowance is 20 requests a minute
+  const UNFINISHED = /(?:,|\.\.\.|…|\b(?:dan|atau|tapi|tetapi|karena|yang|untuk|dengan|di|ke|dari|jadi|kalau|terus|lalu|sama|misalnya|eh|em|um|uh|hmm|and|or|but|because|the|a|to|of|with|for|so|if|then|like))\W*$/i;
   const CONVO_IDLE_MS = 5 * 60 * 1000;
   const GOODBYE = /^\W*(?:ok(?:e|ay)?\W+)?(?:selesai|sudah dulu|udah dulu|cukup(?: dulu)?|stop(?: dulu)?|berhenti|bye|good ?bye|that'?s all|end(?: the)? conversation|sampai nanti|dadah)(?:\W+(?:ya|yah|dong|sora|thanks|makasih))*\W*$/i;
 
@@ -398,24 +406,90 @@ window.SoraGesture = (() => {
       setTimeout(finish, 1200); // the last words arrive within a moment of stopping
     });
   }
+  function startEarly(now) {
+    const e = { at: now, state: 'stt', ctl: new AbortController() };
+    S.early = e; S.earlyAt = now;
+    const rec = S.rec;
+    rec.addEventListener('dataavailable', () => setTimeout(async () => {
+      if (S.early !== e) return;
+      try {
+        const lang = $('#lang').value;
+        const r = await fetch('/api/lrm/voice?op=stt', { method: 'POST', body: new Blob(S.chunks, { type: rec.mimeType }), headers: { 'X-Early': '1', ...(lang ? { 'X-Lang': lang } : {}) }, credentials: 'same-origin', signal: e.ctl.signal });
+        const d = r.ok ? await r.json() : {};
+        if (S.early !== e) return;
+        if (!d.text || echoed(d.text)) { e.state = 'failed'; return; }
+        e.text = d.text; e.lang = d.language; $('#you').textContent = `“${d.text}”`;
+        if (GOODBYE.test(d.text)) e.state = 'agent';
+        else if (UNFINISHED.test(d.text)) e.state = 'held';
+        else answerEarly(e);
+      } catch { if (S.early === e) e.state = 'failed'; }
+    }), { once: true });
+    try { rec.requestData(); } catch { e.state = 'failed'; }
+  }
+  function answerEarly(e) {
+    e.state = 'answer'; setState('thinking');
+    talkStream({ text: e.text, lang: e.lang || '', early: true }, e).then((end) => { if (S.early === e && end === 'agent') e.state = 'agent'; })
+      .catch(() => { if (S.early === e) e.state = 'failed'; });
+  }
+  function dropEarly() { const e = S.early; S.early = null; e?.ctl.abort(); if (S.rec) setState('listening'); }
+  // The owner has been quiet long enough. False: no usable early answer, so the recording is transcribed as usual.
+  function settle(quiet) {
+    const e = S.early;
+    if (!e || e.state === 'failed') { S.early = null; return false; }
+    if (e.state === 'held') { answerEarly(e); return true; }
+    if (e.state === 'agent') { S.early = null; keepEarly(e); ask(e.text, { lang: e.lang, agent: !GOODBYE.test(e.text) }); return true; }
+    if (quiet < 5000) return true; // its first words are on the way
+    dropEarly(); return false;
+  }
+  // The early answer stands: the recording is no longer needed.
+  function keepEarly(e) {
+    if (S.early === e) S.early = null;
+    if (['en', 'id', 'zh'].includes(e.lang)) store.set('lrm_p_heard', e.lang);
+    S.busy = true; S.lastTurn = Date.now(); S.kept = true; liveStop(); stopRec();
+  }
+  // While Sora speaks the microphone stays open (not on iPhones), so talking over her stops her. What was said is kept.
+  function interrupt(loud, now) {
+    if (!S.conversation || S.handsFree || IOS || (S.misses || 0) >= 2) return;
+    const b = S.barge;
+    if (!b) {
+      if (!loud) return;
+      const type = pickType(); const chunks = []; let rec;
+      try { rec = new MediaRecorder(S.stream, type ? { mimeType: type } : undefined); } catch { return; }
+      rec.ondataavailable = (e) => { if (e.data.size) chunks.push(e.data); };
+      rec.start(); S.barge = { rec, chunks, at: now, last: now }; player.volume = 0.3; return;
+    }
+    if (loud) b.last = now;
+    if (now - b.last > 180) { S.barge = null; try { b.rec.stop(); } catch { /* ended */ } player.volume = 1; return; }
+    if (now - b.at > 420) { S.barge = null; stopSpeaking(); S.busy = false; startRec(b); }
+  }
+  // Her own voice coming back from the speakers: nearly every word is one she just said.
+  function echoed(text) {
+    if (!S.barged) return false;
+    const words = (t) => String(t || '').toLowerCase().match(/[\p{L}\p{N}]+/gu) || [];
+    const hers = new Set(words(S.saying)); const w = words(text);
+    return w.length > 1 && w.filter((x) => hers.has(x)).length / w.length >= 0.75;
+  }
   function pickType() { for (const t of ['audio/webm;codecs=opus', 'audio/mp4', 'audio/ogg;codecs=opus', 'audio/webm']) if (window.MediaRecorder?.isTypeSupported?.(t)) return t; return ''; }
-  async function startRec() {
+  async function startRec(going = null) {
     if (S.rec || S.busy) return;
-    stopSpeaking();
+    stopSpeaking(); S.kept = false; S.early = null; S.earlyAt = 0; S.barged = !!going;
     try { await mic(); } catch (e) { toast(e?.name === 'NotAllowedError' ? 'Microphone permission was refused. Allow it for this site in the browser.' : `No microphone: ${e.message || e}`); return; }
-    S.chunks = []; const type = pickType();
-    S.rec = new MediaRecorder(S.stream, type ? { mimeType: type } : undefined);
+    S.chunks = going ? going.chunks : []; const type = pickType();
+    S.rec = going ? going.rec : new MediaRecorder(S.stream, type ? { mimeType: type } : undefined);
     S.rec.ondataavailable = (e) => { if (e.data.size) S.chunks.push(e.data); };
     session('play-and-record');
     S.rec.onstop = () => {
       releaseMic(); const blob = new Blob(S.chunks, { type: S.rec?.mimeType || type || 'audio/webm' }); S.rec = null;
       $('#talk').classList.remove('on'); $('#talk-l').textContent = 'Talk';
+      if (S.kept) { S.kept = false; return; } // already answered from the early transcript
+      dropEarly();
       // In a conversation a quiet spell keeps her listening; it ends on Talk, Esc, "selesai", or 5 quiet minutes.
       if (S.discard && S.conversation && S.turns && Date.now() - (S.lastTurn || 0) < CONVO_IDLE_MS) { S.discard = false; liveStop(); setState('idle', 'still listening'); listenAgain(); return; }
       if (S.discard) { S.discard = false; liveStop(); S.conversation = false; releaseMic(true); setState('idle', S.turns ? 'tap to talk again' : "didn't hear anything"); S.turns = 0; return; }
       if (blob.size > 2500) heard(blob); else setState('idle');
     };
-    S.rec.start(); S.recAt = performance.now(); S.lastVoice = 0; S.voiceRun = 0; S.spoke = false; S.discard = false;
+    if (!going) S.rec.start();
+    S.recAt = going ? going.at : performance.now(); S.lastVoice = going ? going.last : 0; S.voiceRun = going ? going.at : 0; S.spoke = !!going; S.discard = false;
     $('#you').textContent = ''; liveStart();
     $('#talk').classList.add('on'); $('#talk-l').textContent = 'Stop'; setState('listening');
   }
@@ -451,7 +525,9 @@ window.SoraGesture = (() => {
       const r = await fetch('/api/lrm/voice?op=stt', { method: 'POST', body: blob, headers: lang ? { 'X-Lang': lang } : {}, credentials: 'same-origin' });
       const data = await readJson(r);
       if (!r.ok) throw new Error(data.error || `HTTP ${r.status}`);
-      if (!data.text) { S.busy = false; setState('idle', "didn't catch that"); listenAgain(); return; }
+      const echo = echoed(data.text);
+      if (S.barged) S.misses = data.text && !echo ? 0 : (S.misses || 0) + 1; // after two false alarms, stop listening while she speaks
+      if (!data.text || echo) { S.busy = false; setState('idle', "didn't catch that"); listenAgain(); return; }
       if (['en', 'id', 'zh'].includes(data.language)) store.set('lrm_p_heard', data.language); // live transcription follows it
       await ask(data.text, { lang: data.language });
     } catch (e) { S.busy = false; setState('idle'); toast(`Couldn't understand the audio: ${e.message}`); }
@@ -465,28 +541,85 @@ window.SoraGesture = (() => {
   }
 
   // Talking to the assistant
-  async function ask(text, { lang = '', image = null } = {}) {
+  async function ask(text, { lang = '', image = null, agent = false } = {}) {
     if (!image && GOODBYE.test(text || '')) {
       S.conversation = false; S.turns = 0; $('#you').textContent = `“${text}”`;
       const bye = guessLang(text) === 'id' || /selesai|sudah|udah|cukup|berhenti|sampai|dadah/i.test(text) ? 'Oke, sampai nanti.' : 'Okay, talk soon.';
-      $('#it').textContent = bye; if (!S.muted) await speak(bye, ''); else setState('idle');
+      S.busy = false; $('#it').textContent = bye; if (!S.muted) await speak(bye, ''); else setState('idle');
       setState('idle', 'tap to talk again'); return;
     }
     S.lastTurn = Date.now();
     S.busy = true; $('#you').textContent = text ? `“${text}”` : ''; $('#it').textContent = ''; setState('thinking');
+    try { await talkStream({ text, lang: lang || $('#lang').value || '', image, agent }); }
+    catch (e) { S.busy = false; S.conversation = false; setState('idle'); toast(e.message); }
+  }
+
+  // One turn as a stream: every sentence is spoken as it arrives, while the rest is still being written.
+  // With `early` the recording goes on until her first word; 'agent' then means this turn must wait for the owner to finish.
+  async function talkStream(req, early = null) {
+    const ctl = early ? early.ctl : new AbortController(); S.ctl = ctl;
+    const mine = () => !ctl.signal.aborted;
+    const device = $('#voice').value === 'device' && !!deviceVoice(guessLang(req.text || ''));
+    const aloud = !S.muted; const lines = []; let wake = null; let over = false; let shown = ''; let end = ''; let speaking = null;
+    const push = () => { wake?.(); wake = null; };
+    const speakLines = async () => {
+      const token = {}; S.speaking = token; S.stopTurn = () => { ctl.abort(); push(); };
+      releaseMic(); session('playback');
+      try {
+        for (;;) {
+          if (S.speaking !== token) return;
+          const line = lines.shift();
+          if (!line) {
+            if (over) break;
+            S.out = 0; setState('thinking'); await new Promise((r) => { wake = r; if (lines.length || over) push(); }); continue;
+          }
+          if (!line.wait) { shown = `${shown} ${line.text}`.trim(); $('#it').textContent = shown; } else $('#it').textContent = line.text;
+          S.saying = `${shown} ${line.text}`; setState('speaking');
+          const voice = device || !line.audio ? deviceVoice(guessLang(line.text)) : null;
+          if (voice && device) await speakDevice(line.text, voice, token);
+          else if (line.audio) await play(Uint8Array.from(atob(line.audio), (c) => c.charCodeAt(0)), token);
+          else if (voice) await speakDevice(line.text, voice, token);
+        }
+      } catch (e) { if (S.speaking === token) { toast(e?.name === 'NotAllowedError' ? 'The browser blocked the voice. Tap the orb once, then ask again.' : `Voice unavailable: ${e.message}`); $('#it').textContent = [shown, ...lines.map((l) => l.text)].join(' ').trim(); } }
+      if (S.speaking === token) { S.speaking = null; S.out = 0; }
+    };
+    const take = (d) => {
+      if (d.type === 'agent') { end = 'agent'; return; }
+      if (d.type === 'error') throw new Error(d.error || 'the assistant did not answer');
+      if (early && !early.kept) { early.kept = true; keepEarly(early); $('#it').textContent = ''; showHud([]); }
+      if (d.type === 'panels') { showHud(d.hud || []); if (d.open) openSite(d.open); }
+      if (d.type === 'say') {
+        if (aloud) { lines.push(d); if (!speaking) speaking = speakLines(); else push(); }
+        else { shown = `${shown} ${d.text}`.trim(); $('#it').textContent = shown; }
+      }
+    };
+    if (!early) showHud([]);
     try {
-      const r = await fetch('/api/lrm/voice?op=chat', { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ text, lang: lang || $('#lang').value || '', image }) });
-      const data = await readJson(r);
-      if (!r.ok) throw new Error(data.error || `HTTP ${r.status}`);
-      showHud(data.hud || []);
-      if (data.open) openSite(data.open);
-      $('#it').textContent = data.text || '';
-      S.busy = false;
-      if (data.text && !S.muted) await speak(data.text, lang); else setState('idle');
-      S.turns = (S.turns || 0) + 1;
-      listenAgain();
-    } catch (e) { S.busy = false; S.conversation = false; setState('idle'); toast(e.message); }
+      const r = await fetch('/api/lrm/voice?op=talk', { method: 'POST', credentials: 'same-origin', signal: ctl.signal, headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ...req, early: !!early, audio: aloud && !device }) });
+      if (!r.ok) throw new Error((await readJson(r)).error || `HTTP ${r.status}`);
+      const reader = r.body.getReader(); const dec = new TextDecoder(); let buf = '';
+      for (;;) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        buf += dec.decode(value, { stream: true });
+        for (let i = buf.indexOf('\n\n'); i >= 0; i = buf.indexOf('\n\n')) {
+          const line = buf.slice(0, i); buf = buf.slice(i + 2);
+          if (line.startsWith('data:') && mine()) { const d = JSON.parse(line.slice(5)); if (d.type === 'done') end = 'done'; else take(d); }
+        }
+      }
+      if (!end && mine()) throw new Error('The connection to LRMagent was lost.');
+    } catch (e) {
+      over = true; push(); await speaking;
+      if (!mine()) return 'stopped';
+      if (early && !early.kept) throw e;
+      S.busy = false; S.conversation = false; setState('idle'); toast(e.message); return 'failed';
+    }
+    if (end === 'agent') return end;
+    over = true; push(); await speaking;
+    if (!mine()) return 'stopped';
+    S.busy = false; setState('idle'); S.turns = (S.turns || 0) + 1; listenAgain();
+    return end;
   }
 
   // Audio out: sentence by sentence, so it starts talking quickly
@@ -569,7 +702,12 @@ window.SoraGesture = (() => {
       }).catch((e) => { URL.revokeObjectURL(url); player.onended = player.onerror = null; reject(e); });
     });
   }
-  function stopSpeaking() { const t = S.speaking; S.speaking = null; S.out = 0; if (t?.stop) t.stop(); }
+  function stopSpeaking() {
+    const t = S.speaking; S.speaking = null; S.out = 0; player.volume = 1;
+    if (t?.stop) t.stop();
+    if (t && S.stopTurn) { S.stopTurn(); S.stopTurn = null; S.busy = false; }
+    if (S.barge) { const b = S.barge; S.barge = null; try { b.rec.stop(); } catch { /* ended */ } }
+  }
 
   // HUD panels
   function chart(labels, values) {
@@ -898,7 +1036,7 @@ window.SoraGesture = (() => {
   talk.addEventListener('pointerdown', (e) => {
     e.preventDefault(); unlock(); pressAt = Date.now();
     if (S.rec) { S.held = false; stopRec(); return; }
-    if (S.conversation && (S.busy || S.speaking)) { S.conversation = false; stopSpeaking(); setState(S.busy ? 'thinking' : 'idle'); toast('Conversation ended. Tap Talk to start again.'); return; }
+    if (S.conversation && (S.busy || S.speaking)) { S.conversation = false; S.ctl?.abort(); stopSpeaking(); S.busy = false; setState('idle'); toast('Conversation ended. Tap Talk to start again.'); return; }
     S.conversation = true; S.turns = 0; S.held = true; startRec();
   });
   // Held = push-to-talk (ends on release); a tap = talk, and it ends by itself when you stop.
@@ -912,7 +1050,7 @@ window.SoraGesture = (() => {
     if (viewing()) { viewerKey(e); return; }
     if (e.target.closest('input, select, textarea')) return;
     if (e.code === 'Space' && !e.repeat) { e.preventDefault(); unlock(); if (S.rec) stopRec(); else { S.conversation = true; S.turns = 0; startRec(); } }
-    if (e.key === 'Escape') { S.conversation = false; stopSpeaking(); stopRec(); setState('idle'); }
+    if (e.key === 'Escape') { S.conversation = false; S.ctl?.abort(); stopSpeaking(); S.busy = false; if (S.rec) S.discard = true; stopRec(); setState('idle'); }
   });
   $('#handsfree').onclick = async () => {
     unlock();
@@ -926,7 +1064,7 @@ window.SoraGesture = (() => {
   $('#keyboard').onclick = () => { const open = !$('#typed').classList.contains('open'); $('#typed').classList.toggle('open', open); document.body.classList.toggle('typing', open); $('#keyboard').setAttribute('aria-pressed', String(open)); if (open) $('#typed-in').focus(); };
   $('#typed').onsubmit = (e) => { e.preventDefault(); unlock(); const v = $('#typed-in').value.trim(); if (!v || S.busy) return; $('#typed-in').value = ''; ask(v, { image: S.camOn && /\b(see|look|this|ini|itu|lihat)\b/i.test(v) ? frame() : null }); };
   const muteIcon = () => { $('#mute').innerHTML = `<i class="fa-solid ${S.muted ? 'fa-volume-xmark' : 'fa-volume-high'}"></i>`; $('#mute').setAttribute('aria-pressed', String(S.muted)); };
-  $('#mute').onclick = () => { unlock(); S.muted = !S.muted; store.set('lrm_p_muted', S.muted); if (S.muted) stopSpeaking(); muteIcon(); };
+  $('#mute').onclick = () => { unlock(); S.muted = !S.muted; store.set('lrm_p_muted', S.muted); if (S.muted && S.speaking) { stopSpeaking(); setState('idle'); listenAgain(); } muteIcon(); };
   muteIcon();
   $('#lang').value = store.get('lrm_p_lang', ''); $('#lang').onchange = () => store.set('lrm_p_lang', $('#lang').value);
   $('#voice').value = store.get('lrm_p_voice', 'device'); $('#voice').onchange = () => { store.set('lrm_p_voice', $('#voice').value); unlock(); };
