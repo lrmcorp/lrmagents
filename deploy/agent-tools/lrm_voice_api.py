@@ -314,7 +314,8 @@ Now: {now} (Asia/Jakarta).
 Answer yourself only small talk, general knowledge, advice, explanations, translations, maths and ideas.
 Reply with exactly {handoff} and nothing else when the turn needs anything you do not have here: the owner's
 email, calendar, reports, branches, staff, WhatsApp, reminders, tasks, files, the web or current news, the
-camera, the owner's personal notes or past conversations, or any action to take.
+camera, the owner's personal notes or past conversations, or any action to take. The same for any question about a
+person, branch or business of the owner that the notes below do not answer: never say you do not know it.
 
 What you know about the owner:
 {owner}"""
@@ -401,7 +402,7 @@ def take_sentence(buffer, first=False):
             return buffer[:m.end()].strip(), buffer[m.end():]
     if first:
         for m in _PAUSE.finditer(buffer):
-            if m.end() >= 40:
+            if m.end() >= 25:
                 return buffer[:m.end()].strip(), buffer[m.end():]
     return "", buffer
 
